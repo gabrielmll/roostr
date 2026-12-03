@@ -1184,7 +1184,7 @@ class DashboardScreen(Screen):
         elif isinstance(job.target, HerdrTargetConfig):
             reuse_suffix = ""
             if job.target.reuse_open_tab:
-                reuse_suffix = ", Reuse" if job.target.open_tab_if_missing else ", Reuse only"
+                reuse_suffix = ", Reuse only" if job.target.skips_when_tab_missing else ", Reuse"
             target_str = f"{self.msg.target_opt_herdr} (Space: '{job.target.space}', Tab: '{job.target.tab_template}'{reuse_suffix})"
         else:
             target_str = f"{self.msg.target_opt_background} ({self.msg.target_opt_headless})"

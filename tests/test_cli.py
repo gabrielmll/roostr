@@ -721,6 +721,13 @@ def test_cli_warns_when_open_tab_if_missing_disabled_without_reuse(tmp_path):
     update_res2 = runner.invoke(main, ["--db", str(db_file), "job", "update", "plain", "--no-reuse-open-tab", "--json"])
     assert warning in update_res2.stderr
 
+    # Warning only after a successful save: an update that aborts on validation does not warn
+    bad_res = runner.invoke(
+        main, ["--db", str(db_file), "job", "update", "plain", "--no-reuse-open-tab", "--times", "25:99"]
+    )
+    assert bad_res.exit_code != 0
+    assert warning not in bad_res.stderr
+
     # Valid combination never warns
     ok_res = runner.invoke(
         main,

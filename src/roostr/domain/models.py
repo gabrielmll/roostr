@@ -245,6 +245,19 @@ class HerdrTargetConfig:
     open_tab_if_missing: bool = True
     target_type: TargetType = field(default=TargetType.HERDR, init=False)
 
+    @property
+    def skips_when_tab_missing(self) -> bool:
+        """True when a run must be skipped (not opened) if no matching tab is open.
+
+        `open_tab_if_missing` only takes effect together with `reuse_open_tab`.
+        """
+        return self.reuse_open_tab and not self.open_tab_if_missing
+
+    @property
+    def open_tab_if_missing_is_ineffective(self) -> bool:
+        """True when `open_tab_if_missing` is disabled but has no effect because reuse is off."""
+        return not self.open_tab_if_missing and not self.reuse_open_tab
+
 
 @dataclass(slots=True)
 class BackgroundTargetConfig:

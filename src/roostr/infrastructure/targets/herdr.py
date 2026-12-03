@@ -296,7 +296,7 @@ class HerdrTargetAdapter(ExecutionTargetPort):
             space_id, matching_tab = self._find_matching_tab(spaces, target_space, tab_label)
             if matching_tab is not None:
                 return self._send_to_existing_tab(job, matching_tab, tab_label)
-            if not job.target.open_tab_if_missing:
+            if job.target.skips_when_tab_missing:
                 raise TargetUnavailableError(
                     f"No open tab '{tab_label}' in space '{target_space}' and opening a new one is disabled"
                 )
