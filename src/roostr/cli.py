@@ -366,7 +366,7 @@ def job_show(ctx: click.Context, job_id: str, json_output: bool, db: Path | None
         click.echo(f"  Tab Name:   {job.target.tab_template}")
         click.echo(f"  Keep Open:  {job.target.keep_open}")
         click.echo(f"  Reuse Tab:  {job.target.reuse_open_tab}")
-        click.echo(f"  Missing Tab: {'open' if job.target.open_tab_if_missing else 'skip'}")
+        click.echo(f"  If Missing: {'open' if job.target.open_tab_if_missing else 'skip'}")
     elif isinstance(job.target, TerminalTargetConfig):
         click.echo(f"  App:        {job.target.app.value}")
         click.echo(f"  Keep Open:  {job.target.keep_open}")
@@ -560,11 +560,21 @@ def job_create(
     )
 
     use_case.create_job(new_job)
+    _warn_open_tab_if_missing_without_reuse(new_job.target)
 
     if json_output:
         click.echo(json.dumps(new_job.to_dict(), indent=2))
     else:
         click.echo(f"✓ Created job '{new_job.name}' (id: {new_job.id})")
+
+
+def _warn_open_tab_if_missing_without_reuse(target: object) -> None:
+    if isinstance(target, HerdrTargetConfig) and not target.open_tab_if_missing and not target.reuse_open_tab:
+        click.echo(
+            "Warning: --no-open-tab-if-missing has no effect without --reuse-open-tab; "
+            "a new Herdr tab will still be opened on every run.",
+            err=True,
+        )
 
 
 @job_group.command(name="update")
@@ -728,6 +738,9 @@ def job_update(
         elif isinstance(job.target, BackgroundTargetConfig):
             if notify is not None:
                 job.target.notify_on_complete = notify
+
+    if open_tab_if_missing is not None or reuse_open_tab is not None:
+        _warn_open_tab_if_missing_without_reuse(job.target)
 
     # Update Schedule (reconstruct SchedulePolicy to enforce invariants)
     new_times = parse_times_list(times) if times is not None else job.schedule.times_of_day

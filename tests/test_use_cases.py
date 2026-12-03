@@ -381,21 +381,21 @@ def test_execute_job_target_unavailable_records_skip_without_notification(storag
     from roostr.domain.enums import ScheduleFrequency
     from roostr.domain.models import HerdrTargetConfig
 
-    herdr_target = HerdrTargetConfig(space="Gabinete", tab_template="Gabinete", reuse_open_tab=True)
+    herdr_target = HerdrTargetConfig(space="Agents", tab_template="Main", reuse_open_tab=True)
     herdr_target.open_tab_if_missing = False
     daily_job = Job(
-        id="vigia-daily",
-        name="Vigia Daily",
+        id="watch-daily",
+        name="Watch Daily",
         cwd="/tmp",
-        command="claude '/vigia'",
+        command="claude '/watch'",
         schedule=SchedulePolicy((0, 1, 2, 3, 4, 5, 6), time(9, 0)),
         target=herdr_target,
     )
     interval_job = Job(
-        id="vigia-interval",
-        name="Vigia Interval",
+        id="watch-interval",
+        name="Watch Interval",
         cwd="/tmp",
-        command="claude '/vigia'",
+        command="claude '/watch'",
         schedule=SchedulePolicy(
             (0, 1, 2, 3, 4, 5, 6),
             frequency=ScheduleFrequency.INTERVAL_MINUTES,
@@ -403,17 +403,30 @@ def test_execute_job_target_unavailable_records_skip_without_notification(storag
         ),
         target=herdr_target,
     )
+    once_job = Job(
+        id="watch-once",
+        name="Watch Once",
+        cwd="/tmp",
+        command="claude '/watch'",
+        schedule=SchedulePolicy(
+            (0, 1, 2, 3, 4, 5, 6),
+            frequency=ScheduleFrequency.ONCE,
+            run_at=datetime(2026, 11, 9, 9, 0),
+        ),
+        target=herdr_target,
+    )
     storage.save_job(daily_job)
     storage.save_job(interval_job)
+    storage.save_job(once_job)
 
     dispatcher_mock = MagicMock()
-    dispatcher_mock.dispatch.side_effect = TargetUnavailableError("No open tab 'Gabinete' in space 'Gabinete'")
+    dispatcher_mock.dispatch.side_effect = TargetUnavailableError("No open tab 'Main' in space 'Agents'")
     notifier_mock = MagicMock()
     use_case = ExecuteJobUseCase(storage=storage, dispatcher=dispatcher_mock, notifier=notifier_mock)
     daemon_uc = DaemonSchedulerUseCase(storage=storage, execute_job_use_case=use_case)
 
     now = datetime(2026, 11, 9, 9, 0)
-    for job in (daily_job, interval_job):
+    for job in (daily_job, interval_job, once_job):
         status, msg = use_case.execute(job.id, now=now)
         assert status == ExecutionStatus.SKIPPED_TARGET_OFFLINE
         assert "No open tab" in msg
@@ -431,4 +444,6 @@ def test_execute_job_target_unavailable_records_skip_without_notification(storag
     assert status_forced == ExecutionStatus.SKIPPED_TARGET_OFFLINE
 
     notifier_mock.notify.assert_not_called()
+    # Skips never consume a one-time job
+    assert storage.has_terminal_execution(once_job.id) is False
     assert storage.has_terminal_execution(daily_job.id) is False
