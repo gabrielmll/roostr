@@ -133,3 +133,30 @@ def test_systemd_discover_binary(monkeypatch, tmp_path):
         monkeypatch.setattr(shutil, "which", lambda cmd: "/custom/bin/roostr")
         adapter = SystemdUserServiceAdapter(unit_dir=tmp_path)
         assert str(adapter._binary_path) == "/custom/bin/roostr"
+
+
+def _capture_only_runner(stdout: str, returncode: int = 0):
+    """Fake runner that, like subprocess.run, only returns stdout when asked to capture it."""
+
+    def runner(cmd, capture_output=False, text=False, **kwargs):
+        result = MagicMock()
+        result.returncode = returncode
+        result.stdout = stdout if (capture_output and text) else None
+        return result
+
+    return MagicMock(side_effect=runner)
+
+
+def test_systemd_is_running_captures_output(tmp_path):
+    adapter = SystemdUserServiceAdapter(
+        unit_dir=tmp_path / "systemd" / "user",
+        binary_path=Path("/usr/local/bin/roostr"),
+        cmd_runner=_capture_only_runner("active\n"),
+    )
+    assert adapter.is_running() is True
+
+    adapter._cmd_runner = _capture_only_runner("inactive\n", returncode=3)
+    assert adapter.is_running() is False
+
+    adapter._cmd_runner = _capture_only_runner("", returncode=4)
+    assert adapter.is_running() is False
