@@ -609,10 +609,11 @@ def test_backoff_resets_after_success(storage, interval_job):
 def test_backoff_does_not_carry_over_from_previous_day(storage, interval_job):
     storage.save_job(interval_job)
     daemon = DaemonSchedulerUseCase(storage=storage, execute_job_use_case=MagicMock())
-    for minute in (0, 1, 3, 7, 15, 30, 45):
+    # Four failures right before midnight: without the per-day scope they would hold retries until 00:07
+    for minute in (52, 53, 55, 59):
         _record(storage, interval_job.id, datetime(2026, 11, 8, 23, minute), ExecutionStatus.FAILED)
 
-    assert daemon.is_job_due(interval_job, datetime(2026, 11, 9, 0, 0)) is True
+    assert daemon.is_job_due(interval_job, datetime(2026, 11, 9, 0, 0) + TICK_JITTER) is True
 
 
 def test_backoff_never_misses_daily_slot_window(storage, daily_job):
@@ -651,19 +652,20 @@ def test_backoff_is_scoped_to_the_active_daily_slot(storage):
         command="echo multi",
         schedule=SchedulePolicy(
             days_of_week=(0,),
-            times_of_day=(time(9, 0), time(14, 0)),
+            times_of_day=(time(9, 0), time(10, 0)),
             tolerance_mode=ToleranceMode.WINDOW_HOURS,
-            tolerance_value=2,
+            tolerance_value=1,
         ),
         target=TerminalTargetConfig(),
     )
     storage.save_job(job)
     daemon = DaemonSchedulerUseCase(storage=storage, execute_job_use_case=MagicMock())
-    for minute in (0, 15, 30, 45):
-        _record(storage, job.id, datetime(2026, 11, 9, 10, minute), ExecutionStatus.FAILED)
+    # Five failures at the end of the 09:00 slot: without the slot scope they would hold retries until 10:14
+    for minute in (30, 45, 50, 55, 59):
+        _record(storage, job.id, datetime(2026, 11, 9, 9, minute), ExecutionStatus.FAILED)
 
-    # Failures of the 09:00 slot do not delay the first attempt of the 14:00 slot
-    assert daemon.is_job_due(job, datetime(2026, 11, 9, 14, 0)) is True
+    # Failures of the 09:00 slot do not delay the first attempt of the adjacent 10:00 slot
+    assert daemon.is_job_due(job, datetime(2026, 11, 9, 10, 0) + TICK_JITTER) is True
 
 
 def _bounded_interval_job():
