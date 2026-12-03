@@ -242,6 +242,7 @@ class HerdrTargetConfig:
     tab_template: str = "{job.name} {DD}/{MM}"
     keep_open: bool = True
     reuse_open_tab: bool = False
+    open_tab_if_missing: bool = True
     target_type: TargetType = field(default=TargetType.HERDR, init=False)
 
 
@@ -446,6 +447,7 @@ class Job:
             target_info["tab_template"] = self.target.tab_template
             target_info["keep_open"] = self.target.keep_open
             target_info["reuse_open_tab"] = self.target.reuse_open_tab
+            target_info["open_tab_if_missing"] = self.target.open_tab_if_missing
         elif isinstance(self.target, BackgroundTargetConfig):
             target_info["notify_on_complete"] = self.target.notify_on_complete
 

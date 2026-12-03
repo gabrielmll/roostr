@@ -6,7 +6,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
-from roostr.application.ports import ExecutionTargetPort
+from roostr.application.ports import ExecutionTargetPort, TargetUnavailableError
 from roostr.domain.models import AgentAction, HerdrTargetConfig, Job
 
 ROOSTR_SVG_ICON = """<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -296,6 +296,10 @@ class HerdrTargetAdapter(ExecutionTargetPort):
             space_id, matching_tab = self._find_matching_tab(spaces, target_space, tab_label)
             if matching_tab is not None:
                 return self._send_to_existing_tab(job, matching_tab, tab_label)
+            if not job.target.open_tab_if_missing:
+                raise TargetUnavailableError(
+                    f"No open tab '{tab_label}' in space '{target_space}' and opening a new one is disabled"
+                )
 
         if not space_id:
             space_id, err = self.get_or_create_space_id(target_space, job.cwd)

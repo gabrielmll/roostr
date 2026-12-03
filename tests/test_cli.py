@@ -614,3 +614,73 @@ def test_cli_history_inspection(tmp_path):
     hist_job = runner.invoke(main, ["--db", str(db_file), "history", "test-job"])
     assert hist_job.exit_code == 0
     assert "test-job" in hist_job.output
+
+
+def test_cli_job_open_tab_if_missing_create_show_update(tmp_path):
+    import json
+
+    runner = CliRunner()
+    db_file = tmp_path / "test.db"
+
+    create_res = runner.invoke(
+        main,
+        [
+            "--db",
+            str(db_file),
+            "job",
+            "create",
+            "--name",
+            "Vigia",
+            "--prompt",
+            "/gabinete vigia",
+            "--harness",
+            "claude",
+            "--tab-template",
+            "Gabinete",
+            "--reuse-open-tab",
+            "--no-open-tab-if-missing",
+            "--json",
+        ],
+    )
+    assert create_res.exit_code == 0, create_res.output
+    created = json.loads(create_res.output)
+    assert created["target"]["reuse_open_tab"] is True
+    assert created["target"]["open_tab_if_missing"] is False
+
+    show_res = runner.invoke(main, ["--db", str(db_file), "job", "show", "vigia"])
+    assert show_res.exit_code == 0
+    assert "Missing Tab: skip" in show_res.output
+
+    update_res = runner.invoke(
+        main, ["--db", str(db_file), "job", "update", "vigia", "--open-tab-if-missing", "--json"]
+    )
+    assert update_res.exit_code == 0, update_res.output
+    assert json.loads(update_res.output)["target"]["open_tab_if_missing"] is True
+
+    show_res2 = runner.invoke(main, ["--db", str(db_file), "job", "show", "vigia"])
+    assert "Missing Tab: open" in show_res2.output
+
+    # Default on create keeps opening a new tab
+    default_res = runner.invoke(
+        main, ["--db", str(db_file), "job", "create", "--name", "Plain", "--prompt", "hi", "--json"]
+    )
+    assert json.loads(default_res.output)["target"]["open_tab_if_missing"] is True
+
+
+def test_cli_run_skipped_target_offline_exits_zero(tmp_path):
+    import json
+
+    runner = CliRunner()
+    db_file = tmp_path / "test.db"
+    runner.invoke(main, ["--db", str(db_file), "job", "create", "-n", "Quick Job", "-c", "echo hello"])
+
+    with patch("roostr.cli.ExecuteJobUseCase") as mock_use_case_cls:
+        mock_instance = MagicMock()
+        mock_instance.execute.return_value = (ExecutionStatus.SKIPPED_TARGET_OFFLINE, "No open tab")
+        mock_use_case_cls.return_value = mock_instance
+
+        res = runner.invoke(main, ["--db", str(db_file), "job", "run", "quick-job", "--json"])
+        assert res.exit_code == 0
+        payload = json.loads(res.output)
+        assert payload["status"] == "skipped_target_offline"
+        assert payload["success"] is True

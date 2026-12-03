@@ -103,6 +103,26 @@ def test_save_and_retrieve_herdr_job(storage):
     assert fetched_reuse is not None
     assert isinstance(fetched_reuse.target, HerdrTargetConfig)
     assert fetched_reuse.target.reuse_open_tab is True
+    assert fetched_reuse.target.open_tab_if_missing is True
+
+    # Legacy rows without open_tab_if_missing keep opening a new tab
+    assert legacy_target.open_tab_if_missing is True
+
+    # Round-trip open_tab_if_missing=False
+    job_skip = Job(
+        id="skip-job",
+        name="Skip Job",
+        cwd="/tmp",
+        command="claude '/audit'",
+        schedule=job.schedule,
+        target=HerdrTargetConfig(space="Roostr", tab_template="Audit", reuse_open_tab=True, open_tab_if_missing=False),
+    )
+    storage.save_job(job_skip)
+    fetched_skip = storage.get_job("skip-job")
+    assert fetched_skip is not None
+    assert isinstance(fetched_skip.target, HerdrTargetConfig)
+    assert fetched_skip.target.reuse_open_tab is True
+    assert fetched_skip.target.open_tab_if_missing is False
 
 
 def test_save_and_retrieve_agent_action_job(storage):

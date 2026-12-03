@@ -578,6 +578,18 @@ class JobFormModal(ModalScreen[Job | None]):
                             )
                             yield Label(self.msg.lbl_herdr_reuse_tab_hint, classes="field-hint")
 
+                            herdr_open_if_missing = (
+                                self.job.target.open_tab_if_missing
+                                if isinstance(self.job and self.job.target, HerdrTargetConfig)
+                                else True
+                            )
+                            yield Checkbox(
+                                self.msg.lbl_herdr_open_if_missing,
+                                value=herdr_open_if_missing,
+                                id="chk-herdr-open-if-missing",
+                            )
+                            yield Label(self.msg.lbl_herdr_open_if_missing_hint, classes="field-hint")
+
                         with Vertical(id="target-background-box", classes="target-box"):
                             yield Label(self.msg.lbl_bg_log, classes="field-label")
                             bg_log = (
@@ -817,6 +829,7 @@ class JobFormModal(ModalScreen[Job | None]):
             space = self.query_one("#inp-herdr-space", Input).value.strip() or "Roostr"
             tab_template = self.query_one("#inp-herdr-tab", Input).value.strip() or "{job.name} {DD}/{MM}"
             reuse_open_tab = self.query_one("#chk-herdr-reuse-tab", Checkbox).value
+            open_tab_if_missing = self.query_one("#chk-herdr-open-if-missing", Checkbox).value
             keep_open = (
                 self.job.target.keep_open if (self.job and isinstance(self.job.target, HerdrTargetConfig)) else True
             )
@@ -825,6 +838,7 @@ class JobFormModal(ModalScreen[Job | None]):
                 tab_template=tab_template,
                 keep_open=keep_open,
                 reuse_open_tab=reuse_open_tab,
+                open_tab_if_missing=open_tab_if_missing,
             )
         elif target_type == "background":
             target = BackgroundTargetConfig(notify_on_complete=True)

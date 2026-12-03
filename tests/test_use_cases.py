@@ -373,3 +373,62 @@ def test_execute_job_interval_hours_skips_when_ran_recently(storage):
     status, msg = use_case.execute(interval_job.id, now=now)
     assert status == ExecutionStatus.SKIPPED_ALREADY_RAN
     assert "Already ran recently" in msg
+
+
+def test_execute_job_target_unavailable_records_skip_without_notification(storage):
+    from roostr.application.ports import TargetUnavailableError
+    from roostr.application.use_cases.daemon import DaemonSchedulerUseCase
+    from roostr.domain.enums import ScheduleFrequency
+    from roostr.domain.models import HerdrTargetConfig
+
+    herdr_target = HerdrTargetConfig(space="Gabinete", tab_template="Gabinete", reuse_open_tab=True)
+    herdr_target.open_tab_if_missing = False
+    daily_job = Job(
+        id="vigia-daily",
+        name="Vigia Daily",
+        cwd="/tmp",
+        command="claude '/vigia'",
+        schedule=SchedulePolicy((0, 1, 2, 3, 4, 5, 6), time(9, 0)),
+        target=herdr_target,
+    )
+    interval_job = Job(
+        id="vigia-interval",
+        name="Vigia Interval",
+        cwd="/tmp",
+        command="claude '/vigia'",
+        schedule=SchedulePolicy(
+            (0, 1, 2, 3, 4, 5, 6),
+            frequency=ScheduleFrequency.INTERVAL_MINUTES,
+            interval_value=15,
+        ),
+        target=herdr_target,
+    )
+    storage.save_job(daily_job)
+    storage.save_job(interval_job)
+
+    dispatcher_mock = MagicMock()
+    dispatcher_mock.dispatch.side_effect = TargetUnavailableError("No open tab 'Gabinete' in space 'Gabinete'")
+    notifier_mock = MagicMock()
+    use_case = ExecuteJobUseCase(storage=storage, dispatcher=dispatcher_mock, notifier=notifier_mock)
+    daemon_uc = DaemonSchedulerUseCase(storage=storage, execute_job_use_case=use_case)
+
+    now = datetime(2026, 11, 9, 9, 0)
+    for job in (daily_job, interval_job):
+        status, msg = use_case.execute(job.id, now=now)
+        assert status == ExecutionStatus.SKIPPED_TARGET_OFFLINE
+        assert "No open tab" in msg
+
+        last = storage.get_last_execution(job.id)
+        assert last is not None
+        assert last.status == ExecutionStatus.SKIPPED_TARGET_OFFLINE
+        assert last.details == msg
+
+        # A skipped run is not a success, so the scheduler retries on the next tick
+        assert daemon_uc.is_job_due(job, datetime(2026, 11, 9, 9, 1)) is True
+
+    # Manual (forced) runs are skipped the same way
+    status_forced, _ = use_case.execute(daily_job.id, now=now, force=True)
+    assert status_forced == ExecutionStatus.SKIPPED_TARGET_OFFLINE
+
+    notifier_mock.notify.assert_not_called()
+    assert storage.has_terminal_execution(daily_job.id) is False
