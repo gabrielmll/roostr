@@ -228,6 +228,25 @@ class SchedulePolicy:
 
         return False
 
+    def slot_window_last_minute(self, tod: time) -> time:
+        """Return the last minute (inclusive) at which the tolerance window of `tod` accepts a run."""
+        target_minutes = tod.hour * 60 + tod.minute
+
+        if self.tolerance_mode == ToleranceMode.EXACT:
+            last_minutes = target_minutes + 1
+        elif self.tolerance_mode == ToleranceMode.UNTIL_HOUR:
+            end_minutes = self.tolerance_value * 60
+            if end_minutes <= target_minutes:
+                end_minutes = target_minutes + 60
+            last_minutes = end_minutes - 1
+        elif self.tolerance_mode == ToleranceMode.WINDOW_HOURS:
+            last_minutes = target_minutes + (self.tolerance_value * 60) - 1
+        else:
+            last_minutes = target_minutes
+
+        last_minutes = max(target_minutes, min(last_minutes, 23 * 60 + 59))
+        return time(last_minutes // 60, last_minutes % 60)
+
 
 @dataclass(slots=True)
 class TerminalTargetConfig:
