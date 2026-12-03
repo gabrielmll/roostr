@@ -210,7 +210,7 @@ def test_herdr_adapter_keep_open_command(herdr_job, monkeypatch):
 
 
 def _fake_which(monkeypatch, *existing):
-    """Make shutil.which (as seen by the Herdr target) find only the given paths/names."""
+    """Patch shutil.which (process-wide, undone by monkeypatch) to find only the given paths/names."""
     paths = {p: p for p in existing}
     monkeypatch.setattr("roostr.infrastructure.targets.herdr.shutil.which", lambda name: paths.get(name))
 
@@ -258,10 +258,42 @@ def test_herdr_adapter_falls_back_to_bash_for_non_posix_shell(herdr_job, monkeyp
     hc_cmd = _launch_and_get_hc_run(herdr_job, keep_open=True)
     assert hc_cmd[-5:] == ["/usr/bin/bash", "-lic", 'eval "$@"; exec "$0" -li', "/usr/bin/bash", herdr_job.command]
 
+    hc_cmd = _launch_and_get_hc_run(herdr_job, keep_open=False)
+    assert hc_cmd[-3:] == ["/usr/bin/bash", "-lic", herdr_job.command]
+
+
+def test_herdr_adapter_without_shell_env_uses_login_shell(herdr_job, monkeypatch):
+    import pwd
+
+    monkeypatch.delenv("SHELL", raising=False)
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: MagicMock(pw_shell="/usr/bin/zsh"))
+    monkeypatch.setattr("os.access", lambda path, mode: path == "/usr/bin/zsh")
+    _fake_which(monkeypatch, "/usr/bin/zsh")
+
+    hc_cmd = _launch_and_get_hc_run(herdr_job, keep_open=False)
+    assert hc_cmd[-3:] == ["/usr/bin/zsh", "-lic", herdr_job.command]
+
+
+def test_herdr_adapter_without_shell_env_and_login_shell_uses_bash(herdr_job, monkeypatch):
+    import pwd
+
+    monkeypatch.delenv("SHELL", raising=False)
+
+    def no_entry(uid):
+        raise KeyError("no entry")
+
+    monkeypatch.setattr(pwd, "getpwuid", no_entry)
+    monkeypatch.setattr(
+        "roostr.infrastructure.targets.herdr.shutil.which",
+        lambda name: "/bin/bash" if name == "bash" else None,
+    )
+
+    hc_cmd = _launch_and_get_hc_run(herdr_job, keep_open=False)
+    assert hc_cmd[-3:] == ["/bin/bash", "-lic", herdr_job.command]
+
 
 def test_herdr_adapter_falls_back_when_user_shell_binary_is_missing(herdr_job, monkeypatch):
     monkeypatch.setenv("SHELL", "/usr/local/bin/zsh")
-    _fake_which(monkeypatch)
     monkeypatch.setattr(
         "roostr.infrastructure.targets.herdr.shutil.which",
         lambda name: "/usr/bin/bash" if name == "bash" else None,
