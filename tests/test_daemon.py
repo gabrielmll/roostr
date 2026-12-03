@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -541,6 +541,10 @@ def test_calculate_next_job_run_edge_cases(storage):
 # --- Retry backoff after consecutive failures ---
 
 
+# Real daemon ticks land a fraction of a second after the minute (datetime.now() at hh:mm:00.xx)
+TICK_JITTER = timedelta(milliseconds=350)
+
+
 def _record(storage, job_id, ts, status, trigger=TriggerType.SCHEDULED):
     storage.record_execution(ExecutionRecord(id=None, job_id=job_id, timestamp=ts, trigger_type=trigger, status=status))
 
@@ -555,11 +559,9 @@ def _failing_daemon(storage):
 
 
 def _simulate_ticks(daemon, start, minutes):
-    from datetime import timedelta
-
     attempts = []
     for offset in range(minutes):
-        now = start + timedelta(minutes=offset, seconds=1)
+        now = start + timedelta(minutes=offset) + TICK_JITTER
         if daemon.tick(now):
             attempts.append(now.strftime("%H:%M"))
     return attempts
@@ -598,18 +600,10 @@ def test_backoff_resets_after_success(storage, interval_job):
     _record(storage, interval_job.id, datetime(2026, 11, 9, 10, 40), ExecutionStatus.FAILED)
     assert daemon.is_job_due(interval_job, datetime(2026, 11, 9, 10, 41)) is True
 
-
-def test_backoff_counts_target_offline_but_ignores_neutral_skips(storage, interval_job):
-    storage.save_job(interval_job)
-    daemon = DaemonSchedulerUseCase(storage=storage, execute_job_use_case=MagicMock())
-    _record(storage, interval_job.id, datetime(2026, 11, 9, 10, 0), ExecutionStatus.FAILED)
-    _record(storage, interval_job.id, datetime(2026, 11, 9, 10, 1), ExecutionStatus.SKIPPED_TARGET_OFFLINE)
-    _record(storage, interval_job.id, datetime(2026, 11, 9, 10, 2), ExecutionStatus.SKIPPED_ALREADY_RAN)
-    _record(storage, interval_job.id, datetime(2026, 11, 9, 10, 2, 30), ExecutionStatus.SKIPPED_OUTSIDE_WINDOW)
-
-    # Two counted failures (last at 10:01) -> 2-minute wait, skips neither count nor reset
-    assert daemon.is_job_due(interval_job, datetime(2026, 11, 9, 10, 2)) is False
-    assert daemon.is_job_due(interval_job, datetime(2026, 11, 9, 10, 3)) is True
+    # A manual failure also counts toward the streak: two failures -> 2-minute wait
+    _record(storage, interval_job.id, datetime(2026, 11, 9, 10, 41), ExecutionStatus.FAILED, TriggerType.MANUAL)
+    assert daemon.is_job_due(interval_job, datetime(2026, 11, 9, 10, 42)) is False
+    assert daemon.is_job_due(interval_job, datetime(2026, 11, 9, 10, 43)) is True
 
 
 def test_backoff_does_not_carry_over_from_previous_day(storage, interval_job):
@@ -672,8 +666,8 @@ def test_backoff_is_scoped_to_the_active_daily_slot(storage):
     assert daemon.is_job_due(job, datetime(2026, 11, 9, 14, 0)) is True
 
 
-def test_backoff_interval_respects_end_time(storage):
-    job = Job(
+def _bounded_interval_job():
+    return Job(
         id="bounded-job",
         name="Bounded Job",
         cwd="/tmp",
@@ -687,15 +681,33 @@ def test_backoff_interval_respects_end_time(storage):
         ),
         target=TerminalTargetConfig(),
     )
+
+
+def test_backoff_interval_respects_end_time(storage):
+    from roostr.application.use_cases.daemon import calculate_next_job_run
+
+    job = _bounded_interval_job()
     storage.save_job(job)
     daemon = DaemonSchedulerUseCase(storage=storage, execute_job_use_case=MagicMock())
-    for minute in (0, 1, 3, 7, 15, 30):
-        _record(storage, job.id, datetime(2026, 11, 9, 18, minute), ExecutionStatus.FAILED)
+    for minute in (0, 1, 3, 7, 15, 30, 50):
+        _record(storage, job.id, datetime(2026, 11, 9, 18, minute) + TICK_JITTER, ExecutionStatus.FAILED)
 
-    # 18:30 + 15 min = 18:45, still inside; one more failure at 18:50 would push to 19:05 -> capped at 19:00
-    _record(storage, job.id, datetime(2026, 11, 9, 18, 50), ExecutionStatus.FAILED)
-    assert daemon.is_job_due(job, datetime(2026, 11, 9, 18, 59)) is False
-    assert daemon.is_job_due(job, datetime(2026, 11, 9, 19, 0)) is True
+    # 18:50 + 15 min = 19:05, but a real tick at 19:00:00.35 is already outside the window
+    # (end_time is compared with seconds): the retry is pulled to the 18:59 tick.
+    assert daemon.is_job_due(job, datetime(2026, 11, 9, 18, 58) + TICK_JITTER) is False
+    assert daemon.is_job_due(job, datetime(2026, 11, 9, 18, 59) + TICK_JITTER) is True
+    assert calculate_next_job_run(job, datetime(2026, 11, 9, 18, 58, 30), storage) == datetime(2026, 11, 9, 18, 59, 2)
+
+
+def test_backoff_interval_end_time_keeps_last_tick_in_simulation(storage):
+    job = _bounded_interval_job()
+    storage.save_job(job)
+    daemon, _ = _failing_daemon(storage)
+
+    attempts = _simulate_ticks(daemon, datetime(2026, 11, 9, 18, 0), minutes=61)
+
+    # Natural sequence would retry at 19:00:00.35 (outside the window); the last tick 18:59 is kept
+    assert attempts == ["18:00", "18:01", "18:03", "18:07", "18:15", "18:30", "18:45", "18:59"]
 
 
 def test_manual_force_run_ignores_backoff(storage, interval_job):

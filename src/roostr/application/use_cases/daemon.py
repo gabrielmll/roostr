@@ -14,10 +14,8 @@ logger = logging.getLogger("roostr.daemon")
 # Retry backoff after consecutive scheduled failures: 1, 2, 4, 8 minutes, capped at 15.
 BACKOFF_BASE_MINUTES = 1
 BACKOFF_MAX_MINUTES = 15
-_BACKOFF_HISTORY_LIMIT = 20
+_BACKOFF_HISTORY_LIMIT = 5  # the delay is capped from the 5th consecutive failure on
 _SCHEDULING_LEEWAY = timedelta(seconds=30)
-# Statuses that never dispatched anything: they neither count as failures nor reset the streak.
-_BACKOFF_NEUTRAL_STATUSES = frozenset({ExecutionStatus.SKIPPED_ALREADY_RAN, ExecutionStatus.SKIPPED_OUTSIDE_WINDOW})
 
 
 def backoff_delay(consecutive_failures: int) -> timedelta:
@@ -32,9 +30,9 @@ def calculate_backoff_retry_at(job: Job, now: datetime, storage: JobRepositoryPo
     """Earliest moment a scheduled retry is allowed after consecutive failures.
 
     Counts the most recent non-successful attempts of the current day (and, for daily jobs,
-    of the active time slot) until the last success. Any status other than SUCCESS counts as a
-    failure, except skips that never dispatched. The retry is never pushed past the last minute
-    of the active window, so backoff cannot make a daily slot be missed.
+    of the active time slot) until the last success, manual runs included. Any recorded status
+    other than SUCCESS counts as a failure. The retry is never pushed past the last minute the
+    active window still accepts, so backoff cannot make the job miss the end of its window.
 
     Returns None when no backoff applies.
     """
@@ -52,8 +50,6 @@ def calculate_backoff_retry_at(job: Job, now: datetime, storage: JobRepositoryPo
             break
         if rec.status == ExecutionStatus.SUCCESS:
             break
-        if rec.status in _BACKOFF_NEUTRAL_STATUSES:
-            continue
         failures.append(rec)
 
     if not failures:
@@ -61,13 +57,16 @@ def calculate_backoff_retry_at(job: Job, now: datetime, storage: JobRepositoryPo
 
     retry_at = failures[0].timestamp + backoff_delay(len(failures))
 
-    last_chance: time | None = None
+    last_chance: datetime | None = None
     if active_slot is not None:
-        last_chance = sched.slot_window_last_minute(active_slot)
+        # Slot windows compare whole minutes, so any tick during the last accepted minute runs.
+        last_chance = datetime.combine(now.date(), sched.slot_window_last_minute(active_slot))
     elif sched.end_time is not None:
-        last_chance = sched.end_time
+        # Interval windows reject cur_t > end_time with seconds, so a real tick (hh:mm:00.xx) at
+        # end_time is already outside: the last reachable tick is the minute before it.
+        last_chance = datetime.combine(now.date(), sched.end_time) - timedelta(minutes=1)
     if last_chance is not None:
-        retry_at = min(retry_at, datetime.combine(now.date(), last_chance))
+        retry_at = min(retry_at, last_chance)
 
     return retry_at
 
