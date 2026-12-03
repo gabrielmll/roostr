@@ -187,7 +187,7 @@ Check service status at any time:
 
 ```bash
 roostr daemon status
-# ● Roostr daemon is running (loaded in launchd).  # systemd --user on Linux
+# ● Roostr daemon is running (loaded in launchd).  # "loaded in systemd" on Linux
 ```
 
 To remove or disable the service:

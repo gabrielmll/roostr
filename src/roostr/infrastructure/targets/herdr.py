@@ -98,12 +98,12 @@ def make_herdr_terminal_name(job_id: str, dt: datetime) -> str:
 
 
 def resolve_posix_shell() -> str:
-    """Return the user's default shell if it is POSIX-compatible, else bash (or /bin/sh).
+    """Return the user's default shell if it is POSIX-compatible and exists, else bash (or /bin/sh).
 
     Non-POSIX shells (fish, nu, ...) cannot run the `eval "$@"` wrapper used to launch jobs.
     """
     shell = get_default_shell()
-    if os.path.basename(shell) in POSIX_SHELLS:
+    if os.path.basename(shell) in POSIX_SHELLS and shutil.which(shell):
         return shell
     return shutil.which("bash") or "/bin/sh"
 

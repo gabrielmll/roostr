@@ -179,6 +179,7 @@ def test_herdr_adapter_keep_open_command(herdr_job, monkeypatch):
 
     adapter = HerdrTargetAdapter(cmd_runner=mock_runner, sleep_fn=lambda _: None)
     monkeypatch.setenv("SHELL", "/bin/zsh")
+    _fake_which(monkeypatch, "/bin/zsh")
 
     # 1. Default keep_open is True: command uses eval "$@"; exec "$0" -li pattern
     herdr_job.target.keep_open = True
@@ -208,6 +209,12 @@ def test_herdr_adapter_keep_open_command(herdr_job, monkeypatch):
     assert hc_cmd[-len(expected_tail_no_keep) :] == expected_tail_no_keep
 
 
+def _fake_which(monkeypatch, *existing):
+    """Make shutil.which (as seen by the Herdr target) find only the given paths/names."""
+    paths = {p: p for p in existing}
+    monkeypatch.setattr("roostr.infrastructure.targets.herdr.shutil.which", lambda name: paths.get(name))
+
+
 def _launch_and_get_hc_run(herdr_job, keep_open):
     import json
 
@@ -231,6 +238,7 @@ def _launch_and_get_hc_run(herdr_job, keep_open):
 @pytest.mark.parametrize("shell", ["/bin/bash", "/usr/bin/zsh", "/bin/sh"])
 def test_herdr_adapter_uses_user_posix_shell(herdr_job, monkeypatch, shell):
     monkeypatch.setenv("SHELL", shell)
+    _fake_which(monkeypatch, shell)
 
     hc_cmd = _launch_and_get_hc_run(herdr_job, keep_open=True)
     assert hc_cmd[-5:] == [shell, "-lic", 'eval "$@"; exec "$0" -li', shell, herdr_job.command]
@@ -242,7 +250,22 @@ def test_herdr_adapter_uses_user_posix_shell(herdr_job, monkeypatch, shell):
 @pytest.mark.parametrize("shell", ["/usr/bin/fish", "/usr/bin/nu"])
 def test_herdr_adapter_falls_back_to_bash_for_non_posix_shell(herdr_job, monkeypatch, shell):
     monkeypatch.setenv("SHELL", shell)
-    monkeypatch.setattr("roostr.infrastructure.targets.herdr.shutil.which", lambda name: "/usr/bin/bash")
+    monkeypatch.setattr(
+        "roostr.infrastructure.targets.herdr.shutil.which",
+        lambda name: "/usr/bin/bash" if name == "bash" else name,
+    )
+
+    hc_cmd = _launch_and_get_hc_run(herdr_job, keep_open=True)
+    assert hc_cmd[-5:] == ["/usr/bin/bash", "-lic", 'eval "$@"; exec "$0" -li', "/usr/bin/bash", herdr_job.command]
+
+
+def test_herdr_adapter_falls_back_when_user_shell_binary_is_missing(herdr_job, monkeypatch):
+    monkeypatch.setenv("SHELL", "/usr/local/bin/zsh")
+    _fake_which(monkeypatch)
+    monkeypatch.setattr(
+        "roostr.infrastructure.targets.herdr.shutil.which",
+        lambda name: "/usr/bin/bash" if name == "bash" else None,
+    )
 
     hc_cmd = _launch_and_get_hc_run(herdr_job, keep_open=True)
     assert hc_cmd[-5:] == ["/usr/bin/bash", "-lic", 'eval "$@"; exec "$0" -li', "/usr/bin/bash", herdr_job.command]
