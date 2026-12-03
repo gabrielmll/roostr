@@ -1,5 +1,7 @@
 import json
+import os
 import re
+import shutil
 import subprocess
 import time
 from collections.abc import Callable
@@ -8,6 +10,10 @@ from pathlib import Path
 
 from roostr.application.ports import ExecutionTargetPort
 from roostr.domain.models import AgentAction, HerdrTargetConfig, Job
+from roostr.infrastructure.platform import get_default_shell
+
+# Shells that understand `-lic` and the POSIX `eval "$@"; exec "$0" -li` wrapper.
+POSIX_SHELLS = frozenset({"bash", "zsh", "sh", "dash", "ksh"})
 
 ROOSTR_SVG_ICON = """<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
   <defs>
@@ -89,6 +95,17 @@ def make_herdr_terminal_name(job_id: str, dt: datetime) -> str:
     if not prefix or not prefix[0].isalnum():
         prefix = "j"
     return f"{prefix}-{ts}"[:32]
+
+
+def resolve_posix_shell() -> str:
+    """Return the user's default shell if it is POSIX-compatible, else bash (or /bin/sh).
+
+    Non-POSIX shells (fish, nu, ...) cannot run the `eval "$@"` wrapper used to launch jobs.
+    """
+    shell = get_default_shell()
+    if os.path.basename(shell) in POSIX_SHELLS:
+        return shell
+    return shutil.which("bash") or "/bin/sh"
 
 
 class HerdrTargetAdapter(ExecutionTargetPort):
@@ -304,22 +321,23 @@ class HerdrTargetAdapter(ExecutionTargetPort):
 
         terminal_name = make_herdr_terminal_name(job.id, dt)
 
+        shell = resolve_posix_shell()
         keep_open = getattr(job.target, "keep_open", True)
         if keep_open:
             cmd_args = [
                 "env",
                 "TERM=xterm-256color",
-                "zsh",
+                shell,
                 "-lic",
                 'eval "$@"; exec "$0" -li',
-                "zsh",
+                shell,
                 job.command,
             ]
         else:
             cmd_args = [
                 "env",
                 "TERM=xterm-256color",
-                "zsh",
+                shell,
                 "-lic",
                 job.command,
             ]
