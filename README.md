@@ -79,7 +79,7 @@ Many of us just want to keep things **simple, local, and running straight inside
 
 ### 1. Installation
 
-Requires macOS and Python `>= 3.13`. Using [uv](https://github.com/astral-sh/uv) or [pipx](https://github.com/pypa/pipx) is recommended:
+Requires macOS or Linux and Python `>= 3.13`. Using [uv](https://github.com/astral-sh/uv) or [pipx](https://github.com/pypa/pipx) is recommended:
 
 ```bash
 # With uv (recommended)
@@ -177,7 +177,7 @@ roostr folder delete "Work/Morning" --force --json
 
 ### 4. Activate the Background Daemon
 
-To ensure your routines run automatically on schedule while your terminal is closed, install the native macOS `launchd` service:
+To ensure your routines run automatically on schedule while your terminal is closed, install the native background service (`launchd` on macOS, `systemd --user` on Linux):
 
 ```bash
 roostr daemon install
@@ -187,7 +187,7 @@ Check service status at any time:
 
 ```bash
 roostr daemon status
-# ● Roostr daemon is running (loaded in launchd).
+# ● Roostr daemon is running (loaded in launchd).  # "loaded in systemd" on Linux
 ```
 
 To remove or disable the service:

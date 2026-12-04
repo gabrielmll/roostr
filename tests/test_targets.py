@@ -148,7 +148,7 @@ def test_herdr_adapter_creates_space_if_missing(herdr_job):
     assert any("space.new" in c for c in calls)
 
 
-def test_herdr_adapter_keep_open_command(herdr_job):
+def test_herdr_adapter_keep_open_command(herdr_job, monkeypatch):
     import json
 
     calls = []
@@ -178,6 +178,8 @@ def test_herdr_adapter_keep_open_command(herdr_job):
         return mock_res
 
     adapter = HerdrTargetAdapter(cmd_runner=mock_runner, sleep_fn=lambda _: None)
+    monkeypatch.setenv("SHELL", "/bin/zsh")
+    _fake_which(monkeypatch, "/bin/zsh")
 
     # 1. Default keep_open is True: command uses eval "$@"; exec "$0" -li pattern
     herdr_job.target.keep_open = True
@@ -185,7 +187,15 @@ def test_herdr_adapter_keep_open_command(herdr_job):
     hc_calls = [c for c in calls if len(c) > 1 and c[0] == "hc" and c[1] == "run"]
     assert len(hc_calls) == 1
     hc_cmd = hc_calls[0]
-    expected_tail = ["env", "TERM=xterm-256color", "zsh", "-lic", 'eval "$@"; exec "$0" -li', "zsh", herdr_job.command]
+    expected_tail = [
+        "env",
+        "TERM=xterm-256color",
+        "/bin/zsh",
+        "-lic",
+        'eval "$@"; exec "$0" -li',
+        "/bin/zsh",
+        herdr_job.command,
+    ]
     assert hc_cmd[-len(expected_tail) :] == expected_tail
 
     # 2. keep_open is False: command exits directly with job.command
@@ -195,8 +205,110 @@ def test_herdr_adapter_keep_open_command(herdr_job):
     hc_calls = [c for c in calls if len(c) > 1 and c[0] == "hc" and c[1] == "run"]
     assert len(hc_calls) == 1
     hc_cmd = hc_calls[0]
-    expected_tail_no_keep = ["env", "TERM=xterm-256color", "zsh", "-lic", herdr_job.command]
+    expected_tail_no_keep = ["env", "TERM=xterm-256color", "/bin/zsh", "-lic", herdr_job.command]
     assert hc_cmd[-len(expected_tail_no_keep) :] == expected_tail_no_keep
+
+
+def _fake_which(monkeypatch, *existing):
+    """Patch shutil.which (process-wide, undone by monkeypatch) to find only the given paths/names."""
+    paths = {p: p for p in existing}
+    monkeypatch.setattr("roostr.infrastructure.targets.herdr.shutil.which", lambda name: paths.get(name))
+
+
+def _launch_and_get_hc_run(herdr_job, keep_open):
+    import json
+
+    calls = []
+
+    def mock_runner(cmd, **kwargs):
+        calls.append(cmd)
+        res = MagicMock()
+        res.returncode = 0
+        res.stdout = ""
+        if cmd == ["herdr-app", "ls"]:
+            res.stdout = json.dumps({"spaces": [{"id": "s1", "name": "Roostr", "tabs": []}]})
+        return res
+
+    herdr_job.target.keep_open = keep_open
+    adapter = HerdrTargetAdapter(cmd_runner=mock_runner, sleep_fn=lambda _: None)
+    adapter.launch(herdr_job, datetime(2026, 11, 9, 8, 0, 0))
+    return [c for c in calls if c[:2] == ["hc", "run"]][0]
+
+
+@pytest.mark.parametrize("shell", ["/bin/bash", "/usr/bin/zsh", "/bin/sh"])
+def test_herdr_adapter_uses_user_posix_shell(herdr_job, monkeypatch, shell):
+    monkeypatch.setenv("SHELL", shell)
+    _fake_which(monkeypatch, shell)
+
+    hc_cmd = _launch_and_get_hc_run(herdr_job, keep_open=True)
+    assert hc_cmd[-5:] == [shell, "-lic", 'eval "$@"; exec "$0" -li', shell, herdr_job.command]
+
+    hc_cmd = _launch_and_get_hc_run(herdr_job, keep_open=False)
+    assert hc_cmd[-3:] == [shell, "-lic", herdr_job.command]
+
+
+@pytest.mark.parametrize("shell", ["/usr/bin/fish", "/usr/bin/nu"])
+def test_herdr_adapter_falls_back_to_bash_for_non_posix_shell(herdr_job, monkeypatch, shell):
+    monkeypatch.setenv("SHELL", shell)
+    monkeypatch.setattr(
+        "roostr.infrastructure.targets.herdr.shutil.which",
+        lambda name: "/usr/bin/bash" if name == "bash" else name,
+    )
+
+    hc_cmd = _launch_and_get_hc_run(herdr_job, keep_open=True)
+    assert hc_cmd[-5:] == ["/usr/bin/bash", "-lic", 'eval "$@"; exec "$0" -li', "/usr/bin/bash", herdr_job.command]
+
+    hc_cmd = _launch_and_get_hc_run(herdr_job, keep_open=False)
+    assert hc_cmd[-3:] == ["/usr/bin/bash", "-lic", herdr_job.command]
+
+
+def test_herdr_adapter_without_shell_env_uses_login_shell(herdr_job, monkeypatch):
+    import pwd
+
+    monkeypatch.delenv("SHELL", raising=False)
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: MagicMock(pw_shell="/usr/bin/zsh"))
+    monkeypatch.setattr("os.access", lambda path, mode: path == "/usr/bin/zsh")
+    _fake_which(monkeypatch, "/usr/bin/zsh")
+
+    hc_cmd = _launch_and_get_hc_run(herdr_job, keep_open=False)
+    assert hc_cmd[-3:] == ["/usr/bin/zsh", "-lic", herdr_job.command]
+
+
+def test_herdr_adapter_without_shell_env_and_login_shell_uses_bash(herdr_job, monkeypatch):
+    import pwd
+
+    monkeypatch.delenv("SHELL", raising=False)
+
+    def no_entry(uid):
+        raise KeyError("no entry")
+
+    monkeypatch.setattr(pwd, "getpwuid", no_entry)
+    monkeypatch.setattr(
+        "roostr.infrastructure.targets.herdr.shutil.which",
+        lambda name: "/bin/bash" if name == "bash" else None,
+    )
+
+    hc_cmd = _launch_and_get_hc_run(herdr_job, keep_open=False)
+    assert hc_cmd[-3:] == ["/bin/bash", "-lic", herdr_job.command]
+
+
+def test_herdr_adapter_falls_back_when_user_shell_binary_is_missing(herdr_job, monkeypatch):
+    monkeypatch.setenv("SHELL", "/usr/local/bin/zsh")
+    monkeypatch.setattr(
+        "roostr.infrastructure.targets.herdr.shutil.which",
+        lambda name: "/usr/bin/bash" if name == "bash" else None,
+    )
+
+    hc_cmd = _launch_and_get_hc_run(herdr_job, keep_open=True)
+    assert hc_cmd[-5:] == ["/usr/bin/bash", "-lic", 'eval "$@"; exec "$0" -li', "/usr/bin/bash", herdr_job.command]
+
+
+def test_herdr_adapter_falls_back_to_bin_sh_when_no_bash(herdr_job, monkeypatch):
+    monkeypatch.setenv("SHELL", "/usr/bin/fish")
+    monkeypatch.setattr("roostr.infrastructure.targets.herdr.shutil.which", lambda name: None)
+
+    hc_cmd = _launch_and_get_hc_run(herdr_job, keep_open=False)
+    assert hc_cmd[-3:] == ["/bin/sh", "-lic", herdr_job.command]
 
 
 def test_background_adapter_spawns_process(background_job, tmp_path):

@@ -13,10 +13,29 @@ def is_linux() -> bool:
     return sys.platform.startswith("linux")
 
 
+def _get_login_shell() -> str | None:
+    """Return the user's login shell from the account database, or None if unusable."""
+    try:
+        import pwd
+
+        shell = pwd.getpwuid(os.getuid()).pw_shell
+    except Exception:
+        return None
+    if not shell or os.path.basename(shell) in ("nologin", "false") or not os.access(shell, os.X_OK):
+        return None
+    return shell
+
+
 def get_default_shell() -> str:
+    """Resolve the shell: $SHELL, then the account's login shell (covers launchd, which
+    does not set $SHELL), then bash/sh/zsh found on PATH."""
     env_shell = os.environ.get("SHELL")
     if env_shell:
         return env_shell
+
+    login_shell = _get_login_shell()
+    if login_shell:
+        return login_shell
 
     for candidate in ("bash", "sh", "zsh"):
         found = shutil.which(candidate)
