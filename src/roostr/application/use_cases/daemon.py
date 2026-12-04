@@ -7,9 +7,68 @@ from typing import Any
 from roostr.application.ports import JobRepositoryPort
 from roostr.application.use_cases.execute_job import ExecuteJobUseCase
 from roostr.domain.enums import ExecutionStatus, ScheduleFrequency
-from roostr.domain.models import Job
+from roostr.domain.models import ExecutionRecord, Job
 
 logger = logging.getLogger("roostr.daemon")
+
+# Retry backoff after consecutive scheduled failures: 1, 2, 4, 8 minutes, capped at 15.
+BACKOFF_BASE_MINUTES = 1
+BACKOFF_MAX_MINUTES = 15
+_BACKOFF_HISTORY_LIMIT = 5  # the delay is capped from the 5th consecutive failure on
+_SCHEDULING_LEEWAY = timedelta(seconds=30)
+
+
+def backoff_delay(consecutive_failures: int) -> timedelta:
+    """Wait imposed before the next scheduled retry after `consecutive_failures` failed attempts."""
+    if consecutive_failures <= 0:
+        return timedelta(0)
+    minutes = min(BACKOFF_BASE_MINUTES * 2 ** (consecutive_failures - 1), BACKOFF_MAX_MINUTES)
+    return timedelta(minutes=minutes)
+
+
+def calculate_backoff_retry_at(job: Job, now: datetime, storage: JobRepositoryPort) -> datetime | None:
+    """Earliest moment a scheduled retry is allowed after consecutive failures.
+
+    Counts the most recent non-successful attempts of the current day (and, for daily jobs,
+    of the active time slot) until the last success, manual runs included. Any recorded status
+    other than SUCCESS counts as a failure. The retry is never pushed past the last minute the
+    active window still accepts, so backoff cannot make the job miss the end of its window.
+
+    Returns None when no backoff applies.
+    """
+    sched = job.schedule
+    if sched.frequency == ScheduleFrequency.ONCE:
+        return None
+
+    active_slot = sched.get_active_time_slot(now) if sched.frequency == ScheduleFrequency.DAILY else None
+
+    failures: list[ExecutionRecord] = []
+    for rec in storage.get_recent_executions(job.id, limit=_BACKOFF_HISTORY_LIMIT):
+        if rec.timestamp.date() != now.date():
+            break
+        if active_slot is not None and not sched.is_time_within_slot_window(active_slot, rec.timestamp):
+            break
+        if rec.status == ExecutionStatus.SUCCESS:
+            break
+        failures.append(rec)
+
+    if not failures:
+        return None
+
+    retry_at = failures[0].timestamp + backoff_delay(len(failures))
+
+    last_chance: datetime | None = None
+    if active_slot is not None:
+        # Slot windows compare whole minutes, so any tick during the last accepted minute runs.
+        last_chance = datetime.combine(now.date(), sched.slot_window_last_minute(active_slot))
+    elif sched.end_time is not None:
+        # Interval windows reject cur_t > end_time with seconds, so a real tick (hh:mm:00.xx) at
+        # end_time is already outside: the last reachable tick is the minute before it.
+        last_chance = datetime.combine(now.date(), sched.end_time) - timedelta(minutes=1)
+    if last_chance is not None:
+        retry_at = min(retry_at, last_chance)
+
+    return retry_at
 
 
 class DaemonSchedulerUseCase:
@@ -37,6 +96,12 @@ class DaemonSchedulerUseCase:
         # 3. Frequency & idempotency checks
         if job.schedule.frequency == ScheduleFrequency.ONCE:
             return not self.storage.has_terminal_execution(job.id)
+
+        # 4. Backoff after consecutive failures (scheduled runs only; manual runs bypass this method)
+        retry_at = calculate_backoff_retry_at(job, now, self.storage)
+        if retry_at is not None and now < retry_at - _SCHEDULING_LEEWAY:
+            return False
+
         if job.schedule.frequency == ScheduleFrequency.DAILY:
             if len(job.schedule.times_of_day) <= 1:
                 if self.storage.has_succeeded_on_date(job.id, now.date()):
@@ -170,7 +235,11 @@ def calculate_next_job_run(job: Job, now: datetime, storage: JobRepositoryPort) 
                     sec_to_next = 60 - now.second
                     if sec_to_next <= 0:
                         sec_to_next = 60
-                    return now + timedelta(seconds=sec_to_next + 2)
+                    next_tick = now + timedelta(seconds=sec_to_next + 2)
+                    retry_at = calculate_backoff_retry_at(job, now, storage)
+                    if retry_at is not None:
+                        return max(next_tick, retry_at.replace(second=2, microsecond=0))
+                    return next_tick
 
                 slot_dt = datetime.combine(now.date(), t)
                 if now.time() < t:
@@ -195,7 +264,7 @@ def calculate_next_job_run(job: Job, now: datetime, storage: JobRepositoryPort) 
     if last_exec and last_exec.status == ExecutionStatus.SUCCESS:
         candidate = last_exec.timestamp + timedelta(seconds=step_seconds)
     else:
-        candidate = now
+        candidate = calculate_backoff_retry_at(job, now, storage) or now
 
     if candidate < now:
         candidate = now
