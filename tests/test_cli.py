@@ -614,3 +614,135 @@ def test_cli_history_inspection(tmp_path):
     hist_job = runner.invoke(main, ["--db", str(db_file), "history", "test-job"])
     assert hist_job.exit_code == 0
     assert "test-job" in hist_job.output
+
+
+def test_cli_job_open_tab_if_missing_create_show_update(tmp_path):
+    import json
+
+    runner = CliRunner()
+    db_file = tmp_path / "test.db"
+
+    create_res = runner.invoke(
+        main,
+        [
+            "--db",
+            str(db_file),
+            "job",
+            "create",
+            "--name",
+            "Watcher",
+            "--prompt",
+            "/watch",
+            "--harness",
+            "claude",
+            "--tab-template",
+            "Main",
+            "--reuse-open-tab",
+            "--no-open-tab-if-missing",
+            "--json",
+        ],
+    )
+    assert create_res.exit_code == 0, create_res.output
+    created = json.loads(create_res.output)
+    assert created["target"]["reuse_open_tab"] is True
+    assert created["target"]["open_tab_if_missing"] is False
+
+    show_res = runner.invoke(main, ["--db", str(db_file), "job", "show", "watcher"])
+    assert show_res.exit_code == 0
+    assert "If Missing: skip" in show_res.output
+
+    update_res = runner.invoke(
+        main, ["--db", str(db_file), "job", "update", "watcher", "--open-tab-if-missing", "--json"]
+    )
+    assert update_res.exit_code == 0, update_res.output
+    assert json.loads(update_res.output)["target"]["open_tab_if_missing"] is True
+
+    show_res2 = runner.invoke(main, ["--db", str(db_file), "job", "show", "watcher"])
+    assert "If Missing: open" in show_res2.output
+
+    # Default on create keeps opening a new tab
+    default_res = runner.invoke(
+        main, ["--db", str(db_file), "job", "create", "--name", "Plain", "--prompt", "hi", "--json"]
+    )
+    assert json.loads(default_res.output)["target"]["open_tab_if_missing"] is True
+
+
+def test_cli_run_skipped_target_offline_exits_zero(tmp_path):
+    import json
+
+    runner = CliRunner()
+    db_file = tmp_path / "test.db"
+    runner.invoke(main, ["--db", str(db_file), "job", "create", "-n", "Quick Job", "-c", "echo hello"])
+
+    with patch("roostr.cli.ExecuteJobUseCase") as mock_use_case_cls:
+        mock_instance = MagicMock()
+        mock_instance.execute.return_value = (ExecutionStatus.SKIPPED_TARGET_OFFLINE, "No open tab")
+        mock_use_case_cls.return_value = mock_instance
+
+        res = runner.invoke(main, ["--db", str(db_file), "job", "run", "quick-job", "--json"])
+        assert res.exit_code == 0
+        payload = json.loads(res.output)
+        assert payload["status"] == "skipped_target_offline"
+        assert payload["success"] is True
+
+
+def test_cli_warns_when_open_tab_if_missing_disabled_without_reuse(tmp_path):
+    import json
+
+    runner = CliRunner()
+    db_file = tmp_path / "test.db"
+    warning = "--no-open-tab-if-missing has no effect without --reuse-open-tab"
+
+    create_res = runner.invoke(
+        main,
+        [
+            "--db",
+            str(db_file),
+            "job",
+            "create",
+            "--name",
+            "Plain",
+            "--prompt",
+            "hi",
+            "--no-open-tab-if-missing",
+            "--json",
+        ],
+    )
+    assert create_res.exit_code == 0
+    assert warning in create_res.stderr
+    assert json.loads(create_res.stdout)["target"]["open_tab_if_missing"] is False
+
+    # Enabling reuse silences the warning
+    update_res = runner.invoke(main, ["--db", str(db_file), "job", "update", "plain", "--reuse-open-tab", "--json"])
+    assert update_res.exit_code == 0
+    assert warning not in update_res.stderr
+
+    # Disabling reuse again warns
+    update_res2 = runner.invoke(main, ["--db", str(db_file), "job", "update", "plain", "--no-reuse-open-tab", "--json"])
+    assert warning in update_res2.stderr
+
+    # Warning only after a successful save: an update that aborts on validation does not warn
+    bad_res = runner.invoke(
+        main, ["--db", str(db_file), "job", "update", "plain", "--no-reuse-open-tab", "--times", "25:99"]
+    )
+    assert bad_res.exit_code != 0
+    assert warning not in bad_res.stderr
+
+    # Valid combination never warns
+    ok_res = runner.invoke(
+        main,
+        [
+            "--db",
+            str(db_file),
+            "job",
+            "create",
+            "--name",
+            "Ok",
+            "--prompt",
+            "hi",
+            "--reuse-open-tab",
+            "--no-open-tab-if-missing",
+        ],
+    )
+    assert ok_res.exit_code == 0
+    assert warning not in ok_res.stderr

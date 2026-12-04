@@ -846,3 +846,111 @@ def test_herdr_reuse_open_tab_failure_paths_never_open_new_tab(tmp_path):
     assert ok is False
     assert "Timed out waiting to send to terminal t19g" in msg
     assert not any(c[:2] == ["hc", "run"] for c in calls)
+
+
+def _herdr_ls_runner(calls, spaces):
+    import json
+
+    def runner(cmd, **kwargs):
+        calls.append(cmd)
+        res = MagicMock(returncode=0, stderr="", stdout="")
+        if cmd == ["herdr-app", "ls"]:
+            res.stdout = json.dumps({"spaces": spaces})
+        elif cmd[:2] == ["hc", "run"]:
+            res.stdout = json.dumps({"terminal": "t_new"})
+        return res
+
+    return runner
+
+
+def test_herdr_reuse_missing_tab_skips_when_open_tab_if_missing_disabled(tmp_path):
+    from roostr.application.ports import TargetUnavailableError
+
+    dt = datetime(2026, 11, 23, 8, 5, 0)
+    job = _make_reuse_herdr_job(tmp_path, reuse=True)
+    assert isinstance(job.target, HerdrTargetConfig)
+    job.target.open_tab_if_missing = False
+
+    # Space exists but only yesterday's tab: no matching tab
+    calls: list = []
+    spaces = [
+        {
+            "id": "sp1",
+            "name": "Coordenador CJ",
+            "tabs": [{"id": "tb_old", "name": "Coordenador da Manhã 22/11", "terminals": [{"terminal": "t2"}]}],
+        }
+    ]
+    adapter = HerdrTargetAdapter(cmd_runner=_herdr_ls_runner(calls, spaces), sleep_fn=lambda _: None)
+    with pytest.raises(TargetUnavailableError, match="Coordenador da Manhã 23/11"):
+        adapter.launch(job, dt)
+    assert not any(c[:2] == ["hc", "run"] for c in calls)
+    assert not any(c[:2] == ["hc", "send"] for c in calls)
+
+    # Space does not exist at all: no space is created either
+    calls.clear()
+    adapter_no_space = HerdrTargetAdapter(cmd_runner=_herdr_ls_runner(calls, []), sleep_fn=lambda _: None)
+    with pytest.raises(TargetUnavailableError):
+        adapter_no_space.launch(job, dt)
+    assert not any(c[:2] == ["hc", "run"] for c in calls)
+    assert not any(c[:3] == ["herdr-app", "do", "space.new"] for c in calls)
+
+
+def test_herdr_reuse_missing_tab_opens_new_tab_by_default(tmp_path):
+    dt = datetime(2026, 11, 23, 8, 5, 0)
+    job = _make_reuse_herdr_job(tmp_path, reuse=True)
+    assert isinstance(job.target, HerdrTargetConfig)
+    assert job.target.open_tab_if_missing is True
+
+    calls: list = []
+    spaces = [{"id": "sp1", "name": "Coordenador CJ", "tabs": []}]
+    adapter = HerdrTargetAdapter(cmd_runner=_herdr_ls_runner(calls, spaces), sleep_fn=lambda _: None)
+    success, _ = adapter.launch(job, dt)
+    assert success is True
+    assert any(c[:2] == ["hc", "run"] for c in calls)
+
+
+def test_herdr_open_tab_if_missing_ignored_without_reuse(tmp_path):
+    dt = datetime(2026, 11, 23, 8, 5, 0)
+    job = _make_reuse_herdr_job(tmp_path, reuse=False)
+    assert isinstance(job.target, HerdrTargetConfig)
+    job.target.open_tab_if_missing = False
+
+    calls: list = []
+    spaces = [{"id": "sp1", "name": "Coordenador CJ", "tabs": []}]
+    adapter = HerdrTargetAdapter(cmd_runner=_herdr_ls_runner(calls, spaces), sleep_fn=lambda _: None)
+    success, _ = adapter.launch(job, dt)
+    assert success is True
+    assert any(c[:2] == ["hc", "run"] for c in calls)
+
+
+def test_herdr_reuse_existing_tab_still_sends_when_open_tab_if_missing_disabled(tmp_path):
+    import json
+
+    dt = datetime(2026, 11, 23, 8, 5, 0)
+    job = _make_reuse_herdr_job(tmp_path, reuse=True)
+    assert isinstance(job.target, HerdrTargetConfig)
+    job.target.open_tab_if_missing = False
+
+    calls: list = []
+    spaces = [
+        {
+            "id": "sp1",
+            "name": "Coordenador CJ",
+            "tabs": [{"id": "tb1", "name": "Coordenador da Manhã 23/11", "terminals": [{"terminal": "t19g"}]}],
+        }
+    ]
+    base_runner = _herdr_ls_runner(calls, spaces)
+
+    def runner(cmd, **kwargs):
+        res = base_runner(cmd, **kwargs)
+        if cmd[:3] == ["hc", "get", "--json"]:
+            res.stdout = json.dumps({"state": "live", "status": {"state": "idle"}})
+        elif cmd[:3] == ["hc", "send", "--json"]:
+            res.stdout = json.dumps({"ok": True})
+        return res
+
+    adapter = HerdrTargetAdapter(cmd_runner=runner, sleep_fn=lambda _: None)
+    success, msg = adapter.launch(job, dt)
+    assert success is True
+    assert "Sent to terminal t19g" in msg
+    assert not any(c[:2] == ["hc", "run"] for c in calls)

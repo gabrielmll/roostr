@@ -8,7 +8,7 @@ from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
-from roostr.application.ports import ExecutionTargetPort
+from roostr.application.ports import ExecutionTargetPort, TargetUnavailableError
 from roostr.domain.models import AgentAction, HerdrTargetConfig, Job
 from roostr.infrastructure.platform import get_default_shell
 
@@ -313,6 +313,10 @@ class HerdrTargetAdapter(ExecutionTargetPort):
             space_id, matching_tab = self._find_matching_tab(spaces, target_space, tab_label)
             if matching_tab is not None:
                 return self._send_to_existing_tab(job, matching_tab, tab_label)
+            if job.target.skips_when_tab_missing:
+                raise TargetUnavailableError(
+                    f"No open tab '{tab_label}' in space '{target_space}' and opening a new one is disabled"
+                )
 
         if not space_id:
             space_id, err = self.get_or_create_space_id(target_space, job.cwd)

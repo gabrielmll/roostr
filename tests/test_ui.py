@@ -1097,3 +1097,47 @@ async def test_form_modal_herdr_reuse_open_tab_create_and_edit(storage):
         await pilot.pause()
         assert isinstance(app.screen, JobFormModal)
         assert app.screen.query_one("#chk-herdr-reuse-tab", Checkbox).value is True
+
+
+@pytest.mark.asyncio
+async def test_form_modal_herdr_open_tab_if_missing_create_edit_and_inspector(storage):
+    from textual.widgets import Checkbox, Input, Static, TextArea
+
+    from roostr.domain.models import HerdrTargetConfig
+    from roostr.ui.screens.form_modal import JobFormModal
+
+    app = RoostrApp(storage=storage, locale="en")
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        await pilot.press("n")
+        await pilot.pause()
+        assert isinstance(app.screen, JobFormModal)
+
+        modal = app.screen
+        modal.query_one("#inp-name", Input).value = "Skip UI Job"
+        modal.query_one("#inp-cwd", Input).value = "/tmp"
+        modal.query_one("#inp-prompt", TextArea).text = "Watch sessions"
+        modal.query_one("#chk-herdr-reuse-tab", Checkbox).value = True
+        chk = modal.query_one("#chk-herdr-open-if-missing", Checkbox)
+        assert chk.value is True
+        chk.value = False
+
+        await pilot.click("#btn-save")
+        await pilot.pause()
+
+        saved = storage.get_job("skip-ui-job")
+        assert saved is not None
+        assert isinstance(saved.target, HerdrTargetConfig)
+        assert saved.target.reuse_open_tab is True
+        assert saved.target.open_tab_if_missing is False
+
+        app.dashboard_screen.refresh_jobs(selected_job_id="skip-ui-job")
+        await pilot.pause()
+        inspector = app.dashboard_screen.query_one("#inspector-details", Static)
+        assert "Reuse only" in str(inspector.content)
+
+        await pilot.press("e")
+        await pilot.pause()
+        assert isinstance(app.screen, JobFormModal)
+        assert app.screen.query_one("#chk-herdr-open-if-missing", Checkbox).value is False

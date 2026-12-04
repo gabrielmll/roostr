@@ -5,9 +5,21 @@ from typing import Protocol
 from roostr.domain.models import ExecutionRecord, Job
 
 
+class TargetUnavailableError(Exception):
+    """Raised by an execution target when the run must be skipped, not failed.
+
+    Example: a Herdr job configured to reuse an open tab finds no matching tab and
+    is not allowed to open a new one. The use case records the run as
+    ``ExecutionStatus.SKIPPED_TARGET_OFFLINE`` and does not notify.
+    """
+
+
 class ExecutionTargetPort(Protocol):
     def launch(self, job: Job, dt: datetime) -> tuple[bool, str]:
-        """Launch the job in the target environment (Terminal, Herdr, or Background)."""
+        """Launch the job in the target environment (Terminal, Herdr, or Background).
+
+        Raises ``TargetUnavailableError`` when the run should be skipped instead of failed.
+        """
         ...
 
 

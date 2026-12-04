@@ -343,3 +343,17 @@ def test_schedule_policy_unknown_tolerance_mode():
     sched = SchedulePolicy((0,), time(9, 0))
     sched.tolerance_mode = "unknown"  # type: ignore
     assert sched.is_time_within_slot_window(time(9, 0), datetime(2026, 11, 9, 9, 0)) is False
+
+
+def test_herdr_open_tab_if_missing_only_applies_with_reuse():
+    cases = {
+        # (reuse_open_tab, open_tab_if_missing): (skips_when_tab_missing, open_tab_if_missing_is_ineffective)
+        (False, True): (False, False),
+        (False, False): (False, True),
+        (True, True): (False, False),
+        (True, False): (True, False),
+    }
+    for (reuse, open_if_missing), (skips, ineffective) in cases.items():
+        target = HerdrTargetConfig(space="Roostr", reuse_open_tab=reuse, open_tab_if_missing=open_if_missing)
+        assert target.skips_when_tab_missing is skips
+        assert target.open_tab_if_missing_is_ineffective is ineffective

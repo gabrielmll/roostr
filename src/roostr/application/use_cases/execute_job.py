@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from roostr.application.ports import JobRepositoryPort, NotificationPort
+from roostr.application.ports import JobRepositoryPort, NotificationPort, TargetUnavailableError
 from roostr.domain.enums import ExecutionStatus, ScheduleFrequency, TriggerType
 from roostr.domain.models import ExecutionRecord
 from roostr.infrastructure.platform import get_default_notifier
@@ -89,8 +89,15 @@ class ExecuteJobUseCase:
 
         # 4. Dispatch via target dispatcher
         last_exec_before = self.storage.get_last_execution(job.id)
-        success, message = self.dispatcher.dispatch(job, current_dt)
-        status = ExecutionStatus.SUCCESS if success else ExecutionStatus.FAILED
+        try:
+            success, message = self.dispatcher.dispatch(job, current_dt)
+            status = ExecutionStatus.SUCCESS if success else ExecutionStatus.FAILED
+        except TargetUnavailableError as e:
+            # Target intentionally declined the run: record a skip, never a failure,
+            # so schedulers retry on the next tick and no failure notification fires.
+            success = False
+            message = str(e)
+            status = ExecutionStatus.SKIPPED_TARGET_OFFLINE
 
         record = ExecutionRecord(
             id=None,
@@ -102,7 +109,7 @@ class ExecuteJobUseCase:
         )
         self.storage.record_execution(record)
 
-        if not success:
+        if status == ExecutionStatus.FAILED:
             already_notified_failure = (
                 not force
                 and last_exec_before is not None
