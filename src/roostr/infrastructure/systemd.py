@@ -16,7 +16,7 @@ class SystemdUserServiceAdapter(DaemonServicePort):
         self,
         unit_dir: Path = DEFAULT_SYSTEMD_USER_DIR,
         binary_path: Path | None = None,
-        cmd_runner: Callable[[list[str]], subprocess.CompletedProcess] | None = None,
+        cmd_runner: Callable[..., subprocess.CompletedProcess] | None = None,
     ):
         self.unit_dir = unit_dir
         self._binary_path = binary_path or self._discover_binary()
@@ -98,7 +98,11 @@ WantedBy=default.target
 
     def is_running(self) -> bool:
         try:
-            res = self._cmd_runner(["systemctl", "--user", "is-active", self.service_name])
-            return res.returncode == 0 and res.stdout.strip() == "active"
+            res = self._cmd_runner(
+                ["systemctl", "--user", "is-active", self.service_name],
+                capture_output=True,
+                text=True,
+            )
+            return res.returncode == 0 and (res.stdout or "").strip() == "active"
         except Exception:
             return False
