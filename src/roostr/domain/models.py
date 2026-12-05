@@ -181,6 +181,26 @@ class SchedulePolicy:
 
         return self.get_active_time_slot(dt) is not None
 
+    def _once_window_end(self) -> datetime | None:
+        if self.frequency != ScheduleFrequency.ONCE or self.run_at is None:
+            return None
+        target = self.run_at.replace(second=0, microsecond=0)
+
+        if self.tolerance_mode == ToleranceMode.EXACT:
+            return target + timedelta(minutes=2)
+
+        if self.tolerance_mode == ToleranceMode.UNTIL_HOUR:
+            end_dt = datetime.combine(target.date(), time(0, 0)) + timedelta(hours=self.tolerance_value)
+            if end_dt <= target:
+                end_dt = target + timedelta(hours=1)
+            return end_dt
+
+        if self.tolerance_mode == ToleranceMode.WINDOW_HOURS:
+            end_dt = target + timedelta(hours=self.tolerance_value)
+            return end_dt if end_dt > target else None
+
+        return None
+
     def _is_within_once_window(self, dt: datetime) -> bool:
         assert self.run_at is not None
         target = self.run_at.replace(second=0, microsecond=0)
@@ -189,17 +209,14 @@ class SchedulePolicy:
         if self.tolerance_mode == ToleranceMode.EXACT:
             return abs((current - target).total_seconds()) <= 60
 
-        if self.tolerance_mode == ToleranceMode.UNTIL_HOUR:
-            end_dt = datetime.combine(target.date(), time(0, 0)) + timedelta(hours=self.tolerance_value)
-            if end_dt <= target:
-                end_dt = target + timedelta(hours=1)
-            return target <= dt < end_dt
+        end_dt = self._once_window_end()
+        return end_dt is not None and target <= dt < end_dt
 
-        if self.tolerance_mode == ToleranceMode.WINDOW_HOURS:
-            end_dt = target + timedelta(hours=self.tolerance_value)
-            return target <= dt < end_dt
-
-        return False
+    def once_window_last_minute(self) -> datetime | None:
+        end_dt = self._once_window_end()
+        if end_dt is None:
+            return None
+        return end_dt - timedelta(minutes=1)
 
     def get_active_time_slot(self, dt: datetime) -> time | None:
         for tod in self.times_of_day:

@@ -97,7 +97,6 @@ def test_storage_persists_run_at_and_terminal_execution(tmp_path: Path):
     assert not storage.has_terminal_execution("once-job")
     assert storage.get_executed_job_ids() == set()
 
-    # Non-terminal SKIPPED record does not mark job as executed
     storage.record_execution(
         ExecutionRecord(
             id=None,
@@ -108,7 +107,18 @@ def test_storage_persists_run_at_and_terminal_execution(tmp_path: Path):
             details="skipped",
         )
     )
+    storage.record_execution(
+        ExecutionRecord(
+            id=None,
+            job_id="once-job",
+            timestamp=target + timedelta(seconds=30),
+            trigger_type=TriggerType.SCHEDULED,
+            status=ExecutionStatus.FAILED,
+            details="herdr window closed",
+        )
+    )
     assert not storage.has_terminal_execution("once-job")
+    assert storage.get_executed_job_ids() == set()
 
     # Terminal SUCCESS followed by SKIPPED still counts as terminal
     storage.record_execution(
@@ -312,3 +322,207 @@ async def test_tui_onetime_tab_separates_scheduled_and_executed(tmp_path: Path):
         assert [i.job.id for i in items_ot] == ["ot-sched", "ot-exec"]
         assert items_ot[0].is_executed is False
         assert items_ot[1].is_executed is True
+
+
+def test_schedule_policy_once_window_last_minute():
+    from datetime import time
+
+    target = datetime(2026, 11, 15, 22, 0)
+
+    exact = SchedulePolicy(frequency=ScheduleFrequency.ONCE, run_at=target, tolerance_mode=ToleranceMode.EXACT)
+    assert exact.once_window_last_minute() == datetime(2026, 11, 15, 22, 1)
+
+    win = SchedulePolicy(
+        frequency=ScheduleFrequency.ONCE, run_at=target, tolerance_mode=ToleranceMode.WINDOW_HOURS, tolerance_value=3
+    )
+    assert win.once_window_last_minute() == datetime(2026, 11, 16, 0, 59)
+
+    empty_win = SchedulePolicy(
+        frequency=ScheduleFrequency.ONCE, run_at=target, tolerance_mode=ToleranceMode.WINDOW_HOURS, tolerance_value=0
+    )
+    assert empty_win.once_window_last_minute() is None
+
+    until = SchedulePolicy(
+        frequency=ScheduleFrequency.ONCE,
+        run_at=datetime(2026, 11, 15, 9, 0),
+        tolerance_mode=ToleranceMode.UNTIL_HOUR,
+        tolerance_value=12,
+    )
+    assert until.once_window_last_minute() == datetime(2026, 11, 15, 11, 59)
+
+    until_fallback = SchedulePolicy(
+        frequency=ScheduleFrequency.ONCE,
+        run_at=datetime(2026, 11, 15, 14, 0),
+        tolerance_mode=ToleranceMode.UNTIL_HOUR,
+        tolerance_value=10,
+    )
+    assert until_fallback.once_window_last_minute() == datetime(2026, 11, 15, 14, 59)
+
+    daily = SchedulePolicy(days_of_week=(0,), time_of_day=time(9, 0), frequency=ScheduleFrequency.DAILY)
+    assert daily.once_window_last_minute() is None
+
+
+class _StubDispatcher:
+    def __init__(self, result: tuple[bool, str]) -> None:
+        self.result = result
+
+    def dispatch(self, job: Job, dt: datetime) -> tuple[bool, str]:
+        return self.result
+
+
+class _RecordingNotifier:
+    def __init__(self) -> None:
+        self.notifications: list[tuple[str, str]] = []
+
+    def notify(self, title: str, message: str) -> None:
+        self.notifications.append((title, message))
+
+
+def test_once_job_retries_with_exponential_backoff_and_keeps_last_minute(tmp_path: Path):
+    storage = SQLiteStorage(tmp_path / "retry.db")
+    target = datetime(2026, 11, 15, 9, 0)
+    job = _make_once_job(run_at=target, tolerance_mode=ToleranceMode.UNTIL_HOUR, tolerance_value=12)
+    storage.save_job(job)
+
+    dispatcher = _StubDispatcher((False, "herdr window closed"))
+    notifier = _RecordingNotifier()
+    exec_uc = ExecuteJobUseCase(storage=storage, dispatcher=dispatcher, notifier=notifier)
+    daemon_uc = DaemonSchedulerUseCase(storage=storage, execute_job_use_case=exec_uc)
+    manage_uc = ManageJobsUseCase(storage=storage)
+
+    jitter = timedelta(milliseconds=350)
+    attempts = []
+    for offset in range(181):
+        now = target + timedelta(minutes=offset) + jitter
+        if daemon_uc.tick(now=now):
+            attempts.append(now.strftime("%H:%M"))
+
+    assert attempts[:6] == ["09:00", "09:01", "09:03", "09:07", "09:15", "09:30"]
+    assert attempts[-2:] == ["11:45", "11:59"]
+    assert manage_uc.get_one_time_state(job) == "scheduled"
+    assert len(notifier.notifications) == 1
+
+    dispatcher.result = (True, "ok")
+    status, _ = exec_uc.execute(job.id, now=datetime(2026, 11, 15, 11, 59), force=False)
+    assert status == ExecutionStatus.SUCCESS
+    assert manage_uc.get_one_time_state(job) == "executed"
+    assert not daemon_uc.is_job_due(job, datetime(2026, 11, 15, 11, 59))
+
+
+def test_once_job_backoff_across_midnight_and_notification_dedup(tmp_path: Path):
+    storage = SQLiteStorage(tmp_path / "midnight.db")
+    target = datetime(2026, 11, 15, 23, 30)
+    job = _make_once_job(run_at=target, tolerance_mode=ToleranceMode.WINDOW_HOURS, tolerance_value=2)
+    storage.save_job(job)
+
+    dispatcher = _StubDispatcher((False, "target unavailable"))
+    notifier = _RecordingNotifier()
+    exec_uc = ExecuteJobUseCase(storage=storage, dispatcher=dispatcher, notifier=notifier)
+    daemon_uc = DaemonSchedulerUseCase(storage=storage, execute_job_use_case=exec_uc)
+
+    jitter = timedelta(milliseconds=350)
+    attempts = []
+    for offset in range(121):
+        now = target + timedelta(minutes=offset) + jitter
+        if daemon_uc.tick(now=now):
+            attempts.append(now.strftime("%d %H:%M"))
+
+    assert attempts == [
+        "15 23:30",
+        "15 23:31",
+        "15 23:33",
+        "15 23:37",
+        "15 23:45",
+        "16 00:00",
+        "16 00:15",
+        "16 00:30",
+        "16 00:45",
+        "16 01:00",
+        "16 01:15",
+        "16 01:29",
+    ]
+    assert len(notifier.notifications) == 1
+
+
+def test_once_job_pre_window_manual_failure_does_not_delay_scheduled_run(tmp_path: Path):
+    storage = SQLiteStorage(tmp_path / "prewindow.db")
+    target = datetime(2026, 11, 15, 9, 0)
+    job = _make_once_job(run_at=target, tolerance_mode=ToleranceMode.UNTIL_HOUR, tolerance_value=12)
+    storage.save_job(job)
+
+    storage.record_execution(
+        ExecutionRecord(
+            id=None,
+            job_id=job.id,
+            timestamp=datetime(2026, 11, 15, 8, 55),
+            trigger_type=TriggerType.MANUAL,
+            status=ExecutionStatus.FAILED,
+            details="manual test failure",
+        )
+    )
+    exec_uc = ExecuteJobUseCase(
+        storage=storage,
+        dispatcher=_StubDispatcher((True, "ok")),
+        notifier=_RecordingNotifier(),
+    )
+    daemon_uc = DaemonSchedulerUseCase(storage=storage, execute_job_use_case=exec_uc)
+    assert daemon_uc.is_job_due(job, datetime(2026, 11, 15, 9, 0, 1)) is True
+
+
+def test_once_job_exact_tolerance_keeps_last_minute(tmp_path: Path):
+    storage = SQLiteStorage(tmp_path / "exact.db")
+    target = datetime(2026, 11, 15, 9, 0)
+    job = _make_once_job(run_at=target, tolerance_mode=ToleranceMode.EXACT)
+    storage.save_job(job)
+
+    exec_uc = ExecuteJobUseCase(
+        storage=storage,
+        dispatcher=_StubDispatcher((False, "err")),
+        notifier=_RecordingNotifier(),
+    )
+    daemon_uc = DaemonSchedulerUseCase(storage=storage, execute_job_use_case=exec_uc)
+
+    jitter = timedelta(milliseconds=350)
+    attempts = []
+    for offset in range(5):
+        now = datetime(2026, 11, 15, 8, 58) + timedelta(minutes=offset) + jitter
+        if daemon_uc.tick(now=now):
+            attempts.append(now.strftime("%H:%M"))
+
+    assert attempts == ["08:59", "09:00", "09:01"]
+
+
+def test_once_job_calculate_next_job_run_reflects_backoff_and_ignores_leftover_end_time(tmp_path: Path):
+    from datetime import time
+
+    storage = SQLiteStorage(tmp_path / "nextrun.db")
+    target = datetime(2026, 11, 15, 9, 0)
+    job = Job(
+        id="once-leftover",
+        name="Once Leftover",
+        cwd="/tmp",
+        schedule=SchedulePolicy(
+            frequency=ScheduleFrequency.ONCE,
+            run_at=target,
+            tolerance_mode=ToleranceMode.UNTIL_HOUR,
+            tolerance_value=12,
+            end_time=time(9, 5),
+        ),
+        target=BackgroundTargetConfig(notify_on_complete=False),
+        action=CommandAction(command="echo once"),
+    )
+    storage.save_job(job)
+
+    for minute in (0, 1, 3):
+        storage.record_execution(
+            ExecutionRecord(
+                id=None,
+                job_id=job.id,
+                timestamp=datetime(2026, 11, 15, 9, minute),
+                trigger_type=TriggerType.SCHEDULED,
+                status=ExecutionStatus.FAILED,
+                details="err",
+            )
+        )
+
+    assert calculate_next_job_run(job, datetime(2026, 11, 15, 9, 4, 10), storage) == datetime(2026, 11, 15, 9, 7, 2)

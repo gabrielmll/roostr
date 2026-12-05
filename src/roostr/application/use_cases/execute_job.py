@@ -110,11 +110,16 @@ class ExecuteJobUseCase:
         self.storage.record_execution(record)
 
         if status == ExecutionStatus.FAILED:
+            same_failure_window = last_exec_before is not None and (
+                job.schedule.is_within_window(last_exec_before.timestamp)
+                if job.schedule.frequency == ScheduleFrequency.ONCE
+                else last_exec_before.timestamp.date() == current_dt.date()
+            )
             already_notified_failure = (
                 not force
                 and last_exec_before is not None
                 and last_exec_before.status == ExecutionStatus.FAILED
-                and last_exec_before.timestamp.date() == current_dt.date()
+                and same_failure_window
             )
             if not already_notified_failure:
                 self.notifier.notify(

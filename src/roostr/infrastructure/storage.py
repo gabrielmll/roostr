@@ -445,10 +445,10 @@ class SQLiteStorage:
                 """
                 SELECT 1 FROM executions
                 WHERE job_id = ?
-                  AND status IN (?, ?)
+                  AND status = ?
                 LIMIT 1
                 """,
-                (job_id, ExecutionStatus.SUCCESS.value, ExecutionStatus.FAILED.value),
+                (job_id, ExecutionStatus.SUCCESS.value),
             ).fetchone()
             return row is not None
 
@@ -457,9 +457,9 @@ class SQLiteStorage:
             rows = conn.execute(
                 """
                 SELECT DISTINCT job_id FROM executions
-                WHERE status IN (?, ?)
+                WHERE status = ?
                 """,
-                (ExecutionStatus.SUCCESS.value, ExecutionStatus.FAILED.value),
+                (ExecutionStatus.SUCCESS.value,),
             ).fetchall()
             return {row[0] for row in rows}
 

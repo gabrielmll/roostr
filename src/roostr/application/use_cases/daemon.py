@@ -29,22 +29,24 @@ def backoff_delay(consecutive_failures: int) -> timedelta:
 def calculate_backoff_retry_at(job: Job, now: datetime, storage: JobRepositoryPort) -> datetime | None:
     """Earliest moment a scheduled retry is allowed after consecutive failures.
 
-    Counts the most recent non-successful attempts of the current day (and, for daily jobs,
-    of the active time slot) until the last success, manual runs included. Any recorded status
-    other than SUCCESS counts as a failure. The retry is never pushed past the last minute the
-    active window still accepts, so backoff cannot make the job miss the end of its window.
+    Counts the most recent non-successful attempts within the active window (current day for
+    interval jobs, active slot for daily jobs, tolerance window for one-time jobs) until the
+    last success, manual runs included. Any recorded status other than SUCCESS counts as a
+    failure. The retry is never pushed past the last minute the active window still accepts,
+    so backoff cannot make the job miss the end of its window.
 
     Returns None when no backoff applies.
     """
     sched = job.schedule
-    if sched.frequency == ScheduleFrequency.ONCE:
-        return None
-
+    is_once = sched.frequency == ScheduleFrequency.ONCE
     active_slot = sched.get_active_time_slot(now) if sched.frequency == ScheduleFrequency.DAILY else None
 
     failures: list[ExecutionRecord] = []
     for rec in storage.get_recent_executions(job.id, limit=_BACKOFF_HISTORY_LIMIT):
-        if rec.timestamp.date() != now.date():
+        if is_once:
+            if not sched.is_within_window(rec.timestamp):
+                break
+        elif rec.timestamp.date() != now.date():
             break
         if active_slot is not None and not sched.is_time_within_slot_window(active_slot, rec.timestamp):
             break
@@ -58,7 +60,9 @@ def calculate_backoff_retry_at(job: Job, now: datetime, storage: JobRepositoryPo
     retry_at = failures[0].timestamp + backoff_delay(len(failures))
 
     last_chance: datetime | None = None
-    if active_slot is not None:
+    if is_once:
+        last_chance = sched.once_window_last_minute()
+    elif active_slot is not None:
         # Slot windows compare whole minutes, so any tick during the last accepted minute runs.
         last_chance = datetime.combine(now.date(), sched.slot_window_last_minute(active_slot))
     elif sched.end_time is not None:
@@ -93,14 +97,16 @@ class DaemonSchedulerUseCase:
         if not job.schedule.is_within_window(now):
             return False
 
-        # 3. Frequency & idempotency checks
-        if job.schedule.frequency == ScheduleFrequency.ONCE:
-            return not self.storage.has_terminal_execution(job.id)
+        if job.schedule.frequency == ScheduleFrequency.ONCE and self.storage.has_terminal_execution(job.id):
+            return False
 
         # 4. Backoff after consecutive failures (scheduled runs only; manual runs bypass this method)
         retry_at = calculate_backoff_retry_at(job, now, self.storage)
         if retry_at is not None and now < retry_at - _SCHEDULING_LEEWAY:
             return False
+
+        if job.schedule.frequency == ScheduleFrequency.ONCE:
+            return True
 
         if job.schedule.frequency == ScheduleFrequency.DAILY:
             if len(job.schedule.times_of_day) <= 1:
@@ -206,7 +212,11 @@ def calculate_next_job_run(job: Job, now: datetime, storage: JobRepositoryPort) 
             sec_to_next = 60 - now.second
             if sec_to_next <= 0:
                 sec_to_next = 60
-            return now + timedelta(seconds=sec_to_next + 2)
+            next_tick = now + timedelta(seconds=sec_to_next + 2)
+            retry_at = calculate_backoff_retry_at(job, now, storage)
+            if retry_at is not None:
+                return max(next_tick, retry_at.replace(second=2, microsecond=0))
+            return next_tick
         return None
 
     if not sched.days_of_week:
