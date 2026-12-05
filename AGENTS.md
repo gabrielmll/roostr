@@ -62,5 +62,5 @@ Dependencies point strictly inward: `ui/` and `cli.py` consume `application/use_
 
 ## Rules and Architecture Records
 
-- Rules for architecture, interface parity, and coding practices live in `docs/rules/`.
+- Rules for architecture, interface parity, releases (`docs/rules/releases.md`), and coding practices live in `docs/rules/`.
 - Architecture Decision Records live in `docs/adr/`.
