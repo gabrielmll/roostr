@@ -8,6 +8,7 @@ from roostr.domain.enums import (
     ActionType,
     AIHarness,
     ExecutionStatus,
+    InstallMethod,
     ScheduleFrequency,
     TargetType,
     TerminalApp,
@@ -548,4 +549,113 @@ class ExecutionRecord:
             "trigger_type": self.trigger_type.value,
             "status": self.status.value,
             "details": self.details,
+        }
+
+
+_SEMVER_RE = re.compile(r"^v?(\d+(?:\.\d+)*)(?:[-.]?(.*))?$")
+
+
+def parse_semver(version: str) -> tuple[tuple[int, ...], int, str] | None:
+    cleaned = version.strip()
+    if not cleaned:
+        return None
+    match = _SEMVER_RE.match(cleaned)
+    if not match:
+        return None
+    core = tuple(int(part) for part in match.group(1).split("."))
+    prerelease = (match.group(2) or "").strip()
+    is_final = 1 if not prerelease else 0
+    return (core, is_final, prerelease)
+
+
+def is_newer_version(latest: str, current: str) -> bool:
+    latest_parsed = parse_semver(latest)
+    current_parsed = parse_semver(current)
+    if latest_parsed is None or current_parsed is None:
+        return False
+    l_core, l_final, l_pre = latest_parsed
+    c_core, c_final, c_pre = current_parsed
+    max_len = max(len(l_core), len(c_core))
+    l_padded = l_core + (0,) * (max_len - len(l_core))
+    c_padded = c_core + (0,) * (max_len - len(c_core))
+    return (l_padded, l_final, l_pre) > (c_padded, c_final, c_pre)
+
+
+@dataclass(frozen=True, slots=True)
+class ReleaseInfo:
+    version: str
+    title: str
+    url: str
+    notes: str = ""
+
+    def to_dict(self) -> dict:
+        return {
+            "version": self.version,
+            "title": self.title,
+            "url": self.url,
+            "notes": self.notes,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class InstallInfo:
+    method: InstallMethod
+    upgrade_command: str
+    can_auto_upgrade: bool
+
+    def to_dict(self) -> dict:
+        return {
+            "method": self.method.value,
+            "upgrade_command": self.upgrade_command,
+            "can_auto_upgrade": self.can_auto_upgrade,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateInfo:
+    current_version: str
+    release: ReleaseInfo
+    install: InstallInfo
+
+    @property
+    def latest_version(self) -> str:
+        return self.release.version.lstrip("v")
+
+    @property
+    def update_available(self) -> bool:
+        return is_newer_version(self.release.version, self.current_version)
+
+    def to_dict(self) -> dict:
+        return {
+            "current_version": self.current_version,
+            "latest_version": self.latest_version,
+            "update_available": self.update_available,
+            "release_title": self.release.title,
+            "release_url": self.release.url,
+            "release_notes": self.release.notes,
+            "install_method": self.install.method.value,
+            "upgrade_command": self.install.upgrade_command,
+            "can_auto_upgrade": self.install.can_auto_upgrade,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateResult:
+    success: bool
+    upgraded: bool
+    already_up_to_date: bool
+    daemon_restarted: bool
+    message: str
+    daemon_error: str | None = None
+    info: UpdateInfo | None = None
+
+    def to_dict(self) -> dict:
+        return {
+            "success": self.success,
+            "upgraded": self.upgraded,
+            "already_up_to_date": self.already_up_to_date,
+            "daemon_restarted": self.daemon_restarted,
+            "daemon_error": self.daemon_error,
+            "message": self.message,
+            "update": self.info.to_dict() if self.info else None,
         }

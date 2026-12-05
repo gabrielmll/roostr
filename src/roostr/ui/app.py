@@ -5,11 +5,16 @@ from textual import work
 from textual.app import App
 from textual.binding import Binding
 
+from roostr import __version__
 from roostr.application.ports import DaemonServicePort, JobRepositoryPort
+from roostr.application.use_cases.check_updates import (
+    CheckUpdatesUseCase,
+    is_auto_update_check_disabled,
+)
 from roostr.application.use_cases.execute_job import ExecuteJobUseCase
 from roostr.application.use_cases.manage_jobs import ManageJobsUseCase
 from roostr.domain.enums import ExecutionStatus
-from roostr.domain.models import Job
+from roostr.domain.models import Job, UpdateInfo
 from roostr.i18n.catalog import SUPPORTED_LOCALES, get_messages
 from roostr.infrastructure.targets.herdr import register_herdr_program
 from roostr.ui.screens.dashboard import (
@@ -25,6 +30,7 @@ from roostr.ui.screens.folder_modal import (
 from roostr.ui.screens.form_modal import JobFormModal
 from roostr.ui.screens.move_modal import MoveJobModal
 from roostr.ui.screens.settings_modal import SettingsModal
+from roostr.ui.screens.update_modal import UpdateModal
 from roostr.ui.themes import DEFAULT_THEME, ROOSTR_THEMES, THEME_NAMES
 
 
@@ -48,6 +54,7 @@ class RoostrApp(App):
         Binding("d", "delete_job", "Delete", show=True),
         Binding("s", "open_settings", "Settings", show=True),
         Binding("q", "quit", "Quit", show=True),
+        Binding("u", "open_update", "Update", show=False),
         Binding("ctrl+k", "command_palette", "Actions", key_display="^k", show=False),
         Binding("t", "switch_theme", "Theme", show=False),
         Binding("l", "switch_language", "Language", show=False),
@@ -61,6 +68,7 @@ class RoostrApp(App):
         execute_use_case: ExecuteJobUseCase | None = None,
         manage_use_case: ManageJobsUseCase | None = None,
         daemon_service: DaemonServicePort | None = None,
+        check_updates_use_case: CheckUpdatesUseCase | None = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -108,6 +116,42 @@ class RoostrApp(App):
             messages=self.msg,
             theme_name=self.theme,
             daemon_service=self.daemon_service,
+        )
+        self.update_info: UpdateInfo | None = None
+        if check_updates_use_case is not None:
+            self.check_updates_use_case: CheckUpdatesUseCase | None = check_updates_use_case
+        elif "pytest" not in sys.modules:
+            from roostr.infrastructure.updater import default_check_updates_use_case
+
+            self.check_updates_use_case = default_check_updates_use_case(
+                storage=self.storage,
+                daemon_service=self.daemon_service,
+            )
+        else:
+            self.check_updates_use_case = None
+
+    def on_mount(self) -> None:
+        if self.check_updates_use_case is not None and not is_auto_update_check_disabled():
+            self._check_updates_async()
+
+    @work(thread=True)
+    def _check_updates_async(self) -> None:
+        if self.check_updates_use_case is None:
+            return
+        info = self.check_updates_use_case.check(force_refresh=False)
+        self.call_from_thread(self._apply_update_info, info)
+
+    def _apply_update_info(self, info: UpdateInfo | None) -> None:
+        self.update_info = info
+        self.dashboard_screen.set_update_info(info)
+
+    def action_open_update(self) -> None:
+        if self.update_info is not None and self.update_info.update_available:
+            self.push_screen(UpdateModal(update_info=self.update_info, messages=self.msg))
+            return
+        self.notify(
+            self.msg.notify_up_to_date.format(version=__version__),
+            title=self.msg.key_update,
         )
 
     def get_default_screen(self) -> DashboardScreen:
@@ -352,6 +396,7 @@ class RoostrApp(App):
             "c": self.msg.key_clone_job,
             "s": self.msg.key_settings,
             "q": self.msg.key_quit,
+            "u": self.msg.key_update,
         }
         if hasattr(self, "_bindings") and hasattr(self._bindings, "key_to_bindings"):
             for key, desc in key_descriptions.items():

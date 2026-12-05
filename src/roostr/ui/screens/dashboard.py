@@ -23,8 +23,10 @@ from roostr.domain.models import (
     HerdrTargetConfig,
     Job,
     TerminalTargetConfig,
+    UpdateInfo,
 )
 from roostr.i18n.schema import Messages
+from roostr.ui.clipboard import copy_to_clipboard
 
 
 class JobListItem(ListItem):
@@ -379,14 +381,7 @@ class ExecutionRow(Static):
 
         # 2. Otherwise copy the specific terminal session command to clipboard
         cmd = get_session_command(self.job, self.record.timestamp)
-        try:
-            subprocess.run(["pbcopy"], input=cmd.encode("utf-8"), check=True)
-        except Exception:
-            pass
-        try:
-            self.app.copy_to_clipboard(cmd)
-        except Exception:
-            pass
+        copy_to_clipboard(self.app, cmd)
 
         self.app.notify(
             self.msg.notify_copied_attach.format(cmd=cmd),
@@ -649,6 +644,19 @@ class DashboardScreen(Screen):
         background: transparent;
     }
 
+    #footer-update {
+        width: auto;
+        padding: 0 1;
+        color: $warning;
+        text-style: bold;
+        background: transparent;
+        display: none;
+    }
+
+    #footer-update.-visible {
+        display: block;
+    }
+
     #bottom-bar Footer {
         width: 1fr;
         dock: none;
@@ -676,6 +684,7 @@ class DashboardScreen(Screen):
         self._last_tab_job_ids: list[str] = []
         self._last_executed_ids: set[str] = set()
         self._refresh_timer: Timer | None = None
+        self.update_info: UpdateInfo | None = None
 
     def get_daemon_status_markup(self) -> str:
         is_active = False
@@ -704,6 +713,7 @@ class DashboardScreen(Screen):
         with Horizontal(id="bottom-bar"):
             yield Label("🐓 roostr", id="footer-brand")
             yield Label(self.get_daemon_status_markup(), id="footer-status")
+            yield Label("", id="footer-update")
             yield Footer()
 
     def switch_view_tab(self, tab: str | None = None) -> None:
@@ -723,12 +733,29 @@ class DashboardScreen(Screen):
         self.selected_job = None
         self.refresh_jobs()
 
+    def set_update_info(self, info: UpdateInfo | None) -> None:
+        self.update_info = info
+        try:
+            badge = self.query_one("#footer-update", Label)
+        except Exception:
+            return
+        if info is not None and info.update_available:
+            text = self.msg.footer_update_available.format(version=info.latest_version)
+            badge.update(f"⬆ {text}")
+            badge.add_class("-visible")
+        else:
+            badge.update("")
+            badge.remove_class("-visible")
+
     def on_click(self, event: events.Click) -> None:
         widget = event.widget
         if widget and widget.id == "tab-recurring":
             self.switch_view_tab("recurring")
         elif widget and widget.id == "tab-onetime":
             self.switch_view_tab("onetime")
+        elif widget and widget.id == "footer-update":
+            if hasattr(self.app, "action_open_update"):
+                self.app.action_open_update()
 
     def on_mount(self) -> None:
         self.refresh_jobs()
@@ -808,6 +835,7 @@ class DashboardScreen(Screen):
             self.query_one("#footer-status", Label).update(self.get_daemon_status_markup())
         except Exception:
             pass
+        self.set_update_info(self.update_info)
 
     def get_current_focused_item(self) -> ListItem | None:
         jobs_list = self.query_one("#jobs-list", ListView)
@@ -828,6 +856,7 @@ class DashboardScreen(Screen):
             self.query_one("#footer-status", Label).update(self.get_daemon_status_markup())
         except Exception:
             pass
+        self.set_update_info(self.update_info)
         self.refresh_jobs(selected_job_id=self.selected_job.id if self.selected_job else None)
         focused = self.get_current_focused_item()
         if isinstance(focused, FolderHeaderItem):

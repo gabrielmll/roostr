@@ -2,7 +2,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Protocol
 
-from roostr.domain.models import ExecutionRecord, Job
+from roostr.domain.models import ExecutionRecord, InstallInfo, Job, ReleaseInfo
 
 
 class TargetUnavailableError(Exception):
@@ -50,7 +50,17 @@ class DaemonServicePort(Protocol):
     def uninstall(self) -> None: ...
     def start(self) -> None: ...
     def stop(self) -> None: ...
+    def restart(self) -> None: ...
     def is_running(self) -> bool: ...
+
+
+class ReleaseLookupPort(Protocol):
+    def fetch_latest_release(self) -> ReleaseInfo | None: ...
+
+
+class PackageInstallerPort(Protocol):
+    def detect_install(self) -> InstallInfo: ...
+    def upgrade(self) -> tuple[bool, str]: ...
 
 
 class SchedulerPort(Protocol):

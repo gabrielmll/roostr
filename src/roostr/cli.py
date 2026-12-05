@@ -43,7 +43,38 @@ def get_default_storage() -> SQLiteStorage:
 
 def get_storage_from_ctx(ctx: click.Context, db_param: Path | None = None) -> SQLiteStorage:
     effective_db = db_param or (ctx.obj.get("db") if ctx.obj else None)
-    return SQLiteStorage(effective_db) if effective_db else get_default_storage()
+    storage = SQLiteStorage(effective_db) if effective_db else get_default_storage()
+    if ctx.obj is not None:
+        ctx.obj["resolved_storage"] = storage
+    return storage
+
+
+def _emit_cli_update_notice(ctx: click.Context) -> None:
+    from roostr.application.use_cases.check_updates import is_auto_update_check_disabled
+    from roostr.infrastructure.updater import default_check_updates_use_case, spawn_detached_update_check
+
+    obj = ctx.obj or {}
+    if obj.get("suppress_update_notice") or is_auto_update_check_disabled():
+        return
+
+    try:
+        storage = obj.get("resolved_storage")
+        if storage is None:
+            db = obj.get("db")
+            storage = SQLiteStorage(db) if db else get_default_storage()
+        use_case = default_check_updates_use_case(storage=storage)
+        cached = use_case.get_cached_update()
+        if cached is not None:
+            click.echo(
+                f"Update available: roostr {cached.current_version} -> {cached.latest_version}. "
+                f"Run 'roostr update' to upgrade.",
+                err=True,
+            )
+        if use_case.is_cache_stale() and "pytest" not in sys.modules:
+            use_case.mark_refresh_started()
+            spawn_detached_update_check(storage.db_path)
+    except OSError:
+        pass
 
 
 @click.group(invoke_without_command=True)
@@ -75,8 +106,11 @@ def main(ctx: click.Context, locale: str | None, theme: str | None, db: Path | N
     ctx.obj["db"] = db
     ctx.obj["locale"] = locale
     ctx.obj["theme"] = theme
+    ctx.obj["suppress_update_notice"] = False
+    ctx.call_on_close(lambda: _emit_cli_update_notice(ctx))
 
     if ctx.invoked_subcommand is None:
+        ctx.obj["suppress_update_notice"] = True
         from roostr.infrastructure.platform import get_default_daemon_service
         from roostr.ui.app import RoostrApp
 
@@ -1139,6 +1173,8 @@ def daemon_run(ctx: click.Context, interval: int, db: Path | None) -> None:
     """Run the scheduler daemon in foreground."""
     from roostr.application.use_cases.daemon import DaemonSchedulerUseCase
 
+    if ctx.obj is not None:
+        ctx.obj["suppress_update_notice"] = True
     storage = get_storage_from_ctx(ctx, db)
     execute_uc = ExecuteJobUseCase(storage=storage)
     daemon_uc = DaemonSchedulerUseCase(storage=storage, execute_job_use_case=execute_uc)
@@ -1160,6 +1196,8 @@ def daemon_run(ctx: click.Context, interval: int, db: Path | None) -> None:
 @click.pass_context
 def daemon_tick(ctx: click.Context, db: Path | None) -> None:
     """Run a single tick evaluation of all active jobs."""
+    if ctx.obj is not None:
+        ctx.obj["suppress_update_notice"] = True
     storage = get_storage_from_ctx(ctx, db)
     _execute_due_jobs(storage, json_output=False)
 
@@ -1207,6 +1245,71 @@ def daemon_status() -> None:
             click.echo(f"○ Roostr daemon is stopped (not loaded in {service_kind}).")
     except Exception as e:
         click.echo(f"✗ Failed to check daemon status: {e}", err=True)
+        sys.exit(1)
+
+
+@main.command(name="update")
+@click.option("--check", "check_only", is_flag=True, help="Only check for a newer version without upgrading.")
+@click.option("--json", "json_output", is_flag=True, help="Output result as JSON.")
+@click.option("--quiet", is_flag=True, help="Refresh cache silently (used with --check).")
+@click.option("--db", type=click.Path(path_type=Path), default=None, help="Custom path to SQLite database.")
+@click.pass_context
+def update_cmd(
+    ctx: click.Context,
+    check_only: bool,
+    json_output: bool,
+    quiet: bool,
+    db: Path | None,
+) -> None:
+    """Check for a newer Roostr release or upgrade the local installation."""
+    from roostr.infrastructure.platform import get_default_daemon_service
+    from roostr.infrastructure.updater import default_check_updates_use_case
+
+    if ctx.obj is not None:
+        ctx.obj["suppress_update_notice"] = True
+
+    storage = get_storage_from_ctx(ctx, db)
+    daemon_svc = None
+    if not check_only:
+        try:
+            daemon_svc = get_default_daemon_service()
+        except Exception:
+            daemon_svc = None
+
+    use_case = default_check_updates_use_case(storage=storage, daemon_service=daemon_svc)
+
+    if check_only:
+        info = use_case.check(force_refresh=True)
+        if quiet:
+            return
+        if info is None:
+            if json_output:
+                click.echo(json.dumps({"error": "Could not reach GitHub Releases"}, indent=2))
+            else:
+                click.echo("Error: Could not reach GitHub Releases to check for updates.", err=True)
+            sys.exit(1)
+
+        if json_output:
+            click.echo(json.dumps(info.to_dict(), indent=2))
+            return
+
+        click.echo(f"Current version:  {info.current_version}")
+        click.echo(f"Latest version:   {info.latest_version} ({info.release.title})")
+        if info.release.url:
+            click.echo(f"Release notes:    {info.release.url}")
+        if info.update_available:
+            cmd = "roostr update" if info.install.can_auto_upgrade else info.install.upgrade_command
+            click.echo(f"Upgrade command:  {cmd}")
+        else:
+            click.echo("Status:           Up to date")
+        return
+
+    result = use_case.perform_update()
+    if json_output:
+        click.echo(json.dumps(result.to_dict(), indent=2))
+    else:
+        click.echo(result.message, err=not result.success)
+    if not result.success:
         sys.exit(1)
 
 

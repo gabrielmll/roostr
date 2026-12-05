@@ -95,6 +95,19 @@ class LaunchdServiceAdapter(DaemonServicePort):
     def stop(self) -> None:
         self._cmd_runner(["launchctl", "stop", self.label])
 
+    def restart(self) -> None:
+        self.agents_dir.mkdir(parents=True, exist_ok=True)
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
+        self.plist_path.write_text(self.generate_plist_xml(), encoding="utf-8")
+        try:
+            self._cmd_runner(["launchctl", "unload", "-w", str(self.plist_path)])
+        except Exception:
+            pass
+        res = self._cmd_runner(["launchctl", "load", "-w", str(self.plist_path)])
+        if getattr(res, "returncode", 0) != 0:
+            detail = (getattr(res, "stderr", "") or getattr(res, "stdout", "") or "").strip()
+            raise RuntimeError(f"Failed to reload launchd daemon: {detail or f'exit {res.returncode}'}")
+
     def is_running(self) -> bool:
         try:
             res = self._cmd_runner(["launchctl", "list", self.label])

@@ -51,3 +51,11 @@ class AIHarness(StrEnum):
     ANTIGRAVITY = "antigravity"
     CURSOR = "cursor"
     CODEX = "codex"
+
+
+class InstallMethod(StrEnum):
+    UV_TOOL_PYPI = "uv_tool_pypi"
+    UV_TOOL_GIT = "uv_tool_git"
+    UV_TOOL_LOCAL = "uv_tool_local"
+    PIPX = "pipx"
+    UNKNOWN = "unknown"

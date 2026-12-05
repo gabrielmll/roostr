@@ -1,6 +1,7 @@
 import asyncio
 import os
 import subprocess
+import urllib.request
 
 import pytest
 
@@ -16,6 +17,14 @@ def _deny_subprocess(*args, **kwargs):
     raise HostLeakError(
         f"CRITICAL: Test attempted unmocked host OS execution: {cmd!r}. "
         f"All OS commands and subprocesses must be mocked or injected via ports."
+    )
+
+
+def _deny_network(*args, **kwargs):
+    target = args[0] if args else kwargs.get("url", "unknown")
+    raise HostLeakError(
+        f"CRITICAL: Test attempted unmocked network request: {target!r}. "
+        f"All network requests must be mocked or injected via ports."
     )
 
 
@@ -57,6 +66,8 @@ def enforce_hard_sandbox(monkeypatch, tmp_path, request):
         monkeypatch.setattr(asyncio, "create_subprocess_exec", _deny_subprocess)
     if hasattr(asyncio, "create_subprocess_shell"):
         monkeypatch.setattr(asyncio, "create_subprocess_shell", _deny_subprocess)
+
+    monkeypatch.setattr(urllib.request, "urlopen", _deny_network)
 
     # 4. Sandbox HOME to a clean temporary path
     fake_home = tmp_path / "sandbox_home"

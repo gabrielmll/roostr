@@ -96,6 +96,18 @@ WantedBy=default.target
     def stop(self) -> None:
         self._cmd_runner(["systemctl", "--user", "stop", self.service_name])
 
+    def restart(self) -> None:
+        self.unit_dir.mkdir(parents=True, exist_ok=True)
+        self.unit_path.write_text(self.generate_service_unit(), encoding="utf-8")
+        reload_res = self._cmd_runner(["systemctl", "--user", "daemon-reload"])
+        if getattr(reload_res, "returncode", 0) != 0:
+            detail = (getattr(reload_res, "stderr", "") or getattr(reload_res, "stdout", "") or "").strip()
+            raise RuntimeError(f"Failed to reload systemd daemon: {detail or f'exit {reload_res.returncode}'}")
+        restart_res = self._cmd_runner(["systemctl", "--user", "restart", self.service_name])
+        if getattr(restart_res, "returncode", 0) != 0:
+            detail = (getattr(restart_res, "stderr", "") or getattr(restart_res, "stdout", "") or "").strip()
+            raise RuntimeError(f"Failed to restart systemd daemon: {detail or f'exit {restart_res.returncode}'}")
+
     def is_running(self) -> bool:
         try:
             res = self._cmd_runner(

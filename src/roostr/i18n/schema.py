@@ -242,3 +242,14 @@ class Messages:
     key_switch_tab: str
     key_clone_job: str
     modal_title_clone: str
+
+    # Update notifications
+    key_update: str
+    footer_update_available: str
+    modal_title_update: str
+    lbl_update_versions: str
+    lbl_update_install_method: str
+    lbl_update_run_hint: str
+    btn_copy_command: str
+    notify_copied_upgrade: str
+    notify_up_to_date: str

@@ -225,4 +225,13 @@ EN_MESSAGES = Messages(
     key_switch_tab="Switch Tab",
     key_clone_job="Clone",
     modal_title_clone="Clone / Reschedule Job",
+    key_update="Update",
+    footer_update_available="v{version} available [u]",
+    modal_title_update="Roostr Update Available",
+    lbl_update_versions="Current: {current}  ->  Latest: {latest}",
+    lbl_update_install_method="Detected install: {method}",
+    lbl_update_run_hint="Run in your terminal:",
+    btn_copy_command="Copy command",
+    notify_copied_upgrade="Copied upgrade command: {cmd}",
+    notify_up_to_date="Roostr {version} is up to date.",
 )

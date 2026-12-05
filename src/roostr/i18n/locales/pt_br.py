@@ -225,4 +225,13 @@ PT_BR_MESSAGES = Messages(
     key_switch_tab="Trocar Aba",
     key_clone_job="Clonar",
     modal_title_clone="Clonar / Reagendar Job",
+    key_update="Atualizar",
+    footer_update_available="v{version} disponível [u]",
+    modal_title_update="Nova versão do Roostr disponível",
+    lbl_update_versions="Atual: {current}  ->  Mais recente: {latest}",
+    lbl_update_install_method="Instalação detectada: {method}",
+    lbl_update_run_hint="Execute no terminal:",
+    btn_copy_command="Copiar comando",
+    notify_copied_upgrade="Comando de atualização copiado: {cmd}",
+    notify_up_to_date="Roostr {version} já está atualizado.",
 )
