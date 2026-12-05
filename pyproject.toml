@@ -1,6 +1,6 @@
 [project]
 name = "roostr"
-version = "0.7.0"
+version = "0.8.0"
 description = "Ridiculously simple scheduling & software factory alarm for AI coding agents"
 readme = "README.md"
 license = { text = "MIT" }
