@@ -108,6 +108,16 @@ def resolve_posix_shell() -> str:
     return shutil.which("bash") or "/bin/sh"
 
 
+def _parse_json_object(text: str | None) -> dict:
+    if not text or not text.strip():
+        return {}
+    try:
+        parsed = json.loads(text)
+    except Exception:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 class HerdrTargetAdapter(ExecutionTargetPort):
     def __init__(
         self,
@@ -223,9 +233,11 @@ class HerdrTargetAdapter(ExecutionTargetPort):
     def _send_to_terminal(self, job: Job, term_id: str, raise_if_unavailable: bool = False) -> tuple[bool, str]:
         # Check live terminal status via hc get: finished agent turns report "done",
         # which `hc send --if idle` rejects, while plain shells have no status.
+        # In terminal mode the name comes from the user, so end option parsing before it.
+        get_cmd = ["hc", "get", "--json", "--", term_id] if raise_if_unavailable else ["hc", "get", "--json", term_id]
         try:
             get_res = self._cmd_runner(
-                ["hc", "get", "--json", term_id],
+                get_cmd,
                 capture_output=True,
                 text=True,
                 timeout=5,
@@ -236,14 +248,10 @@ class HerdrTargetAdapter(ExecutionTargetPort):
         except Exception as e:
             return False, f"Error checking terminal {term_id} status: {e}"
 
-        get_data: dict = {}
-        if get_res.stdout and get_res.stdout.strip():
-            try:
-                parsed = json.loads(get_res.stdout)
-                if isinstance(parsed, dict):
-                    get_data = parsed
-            except Exception:
-                pass
+        get_data = _parse_json_object(get_res.stdout)
+        if raise_if_unavailable and not get_data:
+            # `hc --json` writes errors (e.g. not_found) to stderr with an empty stdout.
+            get_data = _parse_json_object(get_res.stderr)
 
         if get_res.returncode != 0 or "error" in get_data:
             err_obj = get_data.get("error") if isinstance(get_data.get("error"), dict) else {}
@@ -259,6 +267,10 @@ class HerdrTargetAdapter(ExecutionTargetPort):
 
         if get_data.get("state") != "live":
             if raise_if_unavailable:
+                if not get_data.get("state"):
+                    # Empty or unexpected answer: we cannot tell the terminal is gone, so it is a failure.
+                    detail = get_res.stdout.strip() or get_res.stderr.strip() or "empty response"
+                    return False, f"Unexpected hc get response for terminal {term_id}: {detail}"
                 raise TargetUnavailableError(f"Terminal '{term_id}' is not live (state: {get_data.get('state')})")
             return False, f"Terminal {term_id} is not live (state: {get_data.get('state')})"
 
@@ -293,14 +305,7 @@ class HerdrTargetAdapter(ExecutionTargetPort):
         except Exception as e:
             return False, f"Error calling hc send on terminal {term_id}: {e}"
 
-        send_data: dict = {}
-        if send_res.stdout and send_res.stdout.strip():
-            try:
-                parsed = json.loads(send_res.stdout)
-                if isinstance(parsed, dict):
-                    send_data = parsed
-            except Exception:
-                pass
+        send_data = _parse_json_object(send_res.stdout)
 
         if send_res.returncode != 0 or "error" in send_data:
             err_obj = send_data.get("error") if isinstance(send_data.get("error"), dict) else {}

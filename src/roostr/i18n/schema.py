@@ -110,6 +110,7 @@ class Messages:
     err_empty_command: str
     err_required_fields: str
     err_invalid_time: str
+    err_invalid_herdr_terminal: str
     lbl_target_type: str
     target_opt_terminal: str
     target_opt_herdr: str

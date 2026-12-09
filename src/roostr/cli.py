@@ -24,6 +24,7 @@ from roostr.domain.models import (
     Job,
     SchedulePolicy,
     TerminalTargetConfig,
+    normalize_herdr_terminal,
     parse_datetime_string,
     parse_days_of_week,
     parse_time_string,
@@ -314,7 +315,9 @@ def job_list(
             stat_str = "PAUSED" if j.is_paused else "ACTIVE"
         folder_str = j.folder or "-"
         target_str = j.target.target_type.value
-        if isinstance(j.target, HerdrTargetConfig) and j.target.space:
+        if isinstance(j.target, HerdrTargetConfig) and j.target.sends_to_named_terminal:
+            target_str = f"herdr:{j.target.terminal}"
+        elif isinstance(j.target, HerdrTargetConfig) and j.target.space:
             target_str = f"herdr/{j.target.space}"
         elif isinstance(j.target, TerminalTargetConfig):
             target_str = f"terminal/{j.target.app.value}"
@@ -519,6 +522,7 @@ def job_create(
     db: Path | None,
 ) -> None:
     """Create a new scheduled routine for AI agents or shell scripts."""
+    _validate_herdr_terminal_option(herdr_terminal)
     storage = get_storage_from_ctx(ctx, db)
     use_case = ManageJobsUseCase(storage=storage)
 
@@ -611,6 +615,14 @@ def job_create(
         click.echo(json.dumps(new_job.to_dict(), indent=2))
     else:
         click.echo(f"✓ Created job '{new_job.name}' (id: {new_job.id})")
+
+
+def _validate_herdr_terminal_option(herdr_terminal: str | None) -> None:
+    try:
+        normalize_herdr_terminal(herdr_terminal)
+    except ValueError as e:
+        click.echo(f"Error: {e}", err=True)
+        sys.exit(1)
 
 
 HERDR_TAB_OPTIONS = ("space", "tab_template", "reuse_open_tab", "open_tab_if_missing")
@@ -740,6 +752,7 @@ def job_update(
     db: Path | None,
 ) -> None:
     """Update fields of an existing job."""
+    _validate_herdr_terminal_option(herdr_terminal)
     storage = get_storage_from_ctx(ctx, db)
     use_case = ManageJobsUseCase(storage=storage)
 
@@ -774,8 +787,11 @@ def job_update(
         job.action = AgentAction(harness=AIHarness(new_harness.lower()), prompt=new_prompt)
 
     # Update Target
+    cleared_terminal: str | None = None
     if target is not None:
         t_type = TargetType(target.lower())
+        if isinstance(job.target, HerdrTargetConfig) and job.target.sends_to_named_terminal and herdr_terminal is None:
+            cleared_terminal = job.target.terminal
         if t_type == TargetType.HERDR:
             job.target = HerdrTargetConfig(
                 space=space or "Roostr",
@@ -808,7 +824,7 @@ def job_update(
             if open_tab_if_missing is not None:
                 job.target.open_tab_if_missing = open_tab_if_missing
             if herdr_terminal is not None:
-                job.target.terminal = herdr_terminal.strip() or None
+                job.target.terminal = normalize_herdr_terminal(herdr_terminal)
         elif isinstance(job.target, TerminalTargetConfig):
             if terminal_app is not None:
                 job.target.app = TerminalApp(terminal_app.lower())
@@ -856,6 +872,12 @@ def job_update(
     if open_tab_if_missing is not None or reuse_open_tab is not None:
         _warn_open_tab_if_missing_without_reuse(job.target)
     _note_herdr_terminal_options(ctx, job.target, herdr_terminal)
+    if cleared_terminal:
+        click.echo(
+            f"Note: --target rebuilds the target, so terminal '{cleared_terminal}' was cleared; "
+            f"pass --herdr-terminal {cleared_terminal} to keep it.",
+            err=True,
+        )
 
     if json_output:
         click.echo(json.dumps(job.to_dict(), indent=2))

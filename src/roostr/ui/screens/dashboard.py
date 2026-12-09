@@ -152,7 +152,10 @@ class JobListItem(ListItem):
 
         target_name = "Herdr"
         if isinstance(self.job.target, HerdrTargetConfig):
-            target_name = f"Herdr ({self.job.target.space})" if self.job.target.space else "Herdr"
+            if self.job.target.sends_to_named_terminal:
+                target_name = f"Herdr → {self.job.target.terminal}"
+            else:
+                target_name = f"Herdr ({self.job.target.space})" if self.job.target.space else "Herdr"
         elif isinstance(self.job.target, BackgroundTargetConfig):
             target_name = self.msg.target_opt_background_short
         elif isinstance(self.job.target, TerminalTargetConfig):

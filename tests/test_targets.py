@@ -1015,7 +1015,7 @@ def test_herdr_named_terminal_sends_without_listing_spaces(tmp_path):
             # No space/tab lookup at all: a renamed tab cannot break the job
             assert not any(c[0] == "herdr-app" for c in calls)
             assert not any(c[:2] == ["hc", "run"] for c in calls)
-            assert ["hc", "get", "--json", "my-agent"] in calls
+            assert ["hc", "get", "--json", "--", "my-agent"] in calls
             send_calls = [c for c in calls if c[:2] == ["hc", "send"]]
             if agent_state == "idle":
                 assert send_calls == [["hc", "send", "--json", "--if", "idle", "--", "my-agent", "Check open PRs"]]
@@ -1024,16 +1024,20 @@ def test_herdr_named_terminal_sends_without_listing_spaces(tmp_path):
 
 
 def test_herdr_named_terminal_missing_or_not_live_skips_without_opening(tmp_path):
+    import json
+
     from roostr.application.ports import TargetUnavailableError
 
     dt = datetime(2026, 12, 7, 8, 5, 0)
     job = _make_named_terminal_job(tmp_path)
-    not_found = _hc_get(
-        {"error": {"kind": "not_found", "message": 'no terminal "my-agent"', "hint": "see `hc ls --all`"}},
-        returncode=3,
-    )
+    not_found_payload = {
+        "error": {"kind": "not_found", "message": 'no terminal "my-agent"', "hint": "see `hc ls --all`"}
+    }
+    # Real `hc get --json` exits 3 with an empty stdout and the JSON error on stderr
+    not_found_stderr = MagicMock(returncode=3, stdout="", stderr=json.dumps(not_found_payload))
     for get_result, expected in [
-        (not_found, "Terminal 'my-agent' not found"),
+        (not_found_stderr, "Terminal 'my-agent' not found: no terminal \"my-agent\""),
+        (_hc_get(not_found_payload, returncode=3), "Terminal 'my-agent' not found"),
         (_hc_get({"state": "exited", "status": None}), "Terminal 'my-agent' is not live (state: exited)"),
     ]:
         calls: list = []
@@ -1063,6 +1067,12 @@ def test_herdr_named_terminal_busy_or_errors_fail(tmp_path):
         (_hc_get({"state": "live", "status": None}), None, "no active agent status"),
         (MagicMock(returncode=1, stderr="server unavailable", stdout=""), None, "server unavailable"),
         # Non-JSON output with a non-zero exit is an hc error, not a missing terminal: FAILED, not skipped
+        (MagicMock(returncode=2, stderr="hc: internal error", stdout=""), None, "hc: internal error"),
+        # Empty or malformed answers cannot prove the terminal is gone: FAILED, not skipped
+        (MagicMock(returncode=0, stderr="", stdout=""), None, "Unexpected hc get response for terminal my-agent"),
+        (MagicMock(returncode=0, stderr="", stdout="not json"), None, "Unexpected hc get response"),
+        (_hc_get({}), None, "Unexpected hc get response"),
+        (_hc_get({"status": {"state": "idle"}}), None, "Unexpected hc get response"),
         (MagicMock(returncode=2, stderr="", stdout="hc: internal error"), None, "hc: internal error"),
         (subprocess.TimeoutExpired(cmd="hc", timeout=5), None, "Timed out checking terminal my-agent status"),
         (idle, send_err, "my-agent is working, not idle"),
@@ -1094,6 +1104,8 @@ def test_herdr_named_terminal_still_fails_when_herdr_is_not_running(tmp_path):
 
 def test_herdr_without_terminal_keeps_tab_lookup_behavior(tmp_path):
     """Without `terminal` (None or blank) the tab-based path is unchanged, messages included."""
+    import json
+
     dt = datetime(2026, 11, 23, 8, 5, 0)
     ls_match = [
         {
@@ -1135,6 +1147,20 @@ def test_herdr_without_terminal_keeps_tab_lookup_behavior(tmp_path):
 
         ok, msg = HerdrTargetAdapter(cmd_runner=gone_runner, sleep_fn=lambda _: None).launch(job, dt)
         assert (ok, msg) == (False, 'Cannot send to terminal t19g: no terminal "t19g"')
+
+        # Same with the error on stderr (as real hc does): tab mode keeps its command and its message as before
+        calls.clear()
+        err_json = json.dumps({"error": {"kind": "not_found", "message": 'no terminal "t19g"'}})
+
+        def gone_stderr_runner(cmd, base=base, **kwargs):
+            if cmd[:3] == ["hc", "get", "--json"]:
+                calls.append(cmd)
+                return MagicMock(returncode=3, stdout="", stderr=err_json)
+            return base(cmd, **kwargs)
+
+        ok, msg = HerdrTargetAdapter(cmd_runner=gone_stderr_runner, sleep_fn=lambda _: None).launch(job, dt)
+        assert (ok, msg) == (False, f"Cannot send to terminal t19g: {err_json}")
+        assert ["hc", "get", "--json", "t19g"] in calls
 
         # No matching tab: still opens a new tab with hc run
         calls.clear()

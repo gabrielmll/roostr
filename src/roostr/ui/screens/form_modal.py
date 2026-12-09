@@ -34,6 +34,7 @@ from roostr.domain.models import (
     SchedulePolicy,
     TargetConfig,
     TerminalTargetConfig,
+    normalize_herdr_terminal,
     parse_datetime_string,
     parse_time_string,
     parse_times_list,
@@ -843,7 +844,11 @@ class JobFormModal(ModalScreen[Job | None]):
             tab_template = self.query_one("#inp-herdr-tab", Input).value.strip() or "{job.name} {DD}/{MM}"
             reuse_open_tab = self.query_one("#chk-herdr-reuse-tab", Checkbox).value
             open_tab_if_missing = self.query_one("#chk-herdr-open-if-missing", Checkbox).value
-            herdr_terminal = self.query_one("#inp-herdr-terminal", Input).value.strip() or None
+            try:
+                herdr_terminal = normalize_herdr_terminal(self.query_one("#inp-herdr-terminal", Input).value)
+            except ValueError:
+                error_label.update(self.msg.err_invalid_herdr_terminal)
+                return
             keep_open = (
                 self.job.target.keep_open if (self.job and isinstance(self.job.target, HerdrTargetConfig)) else True
             )

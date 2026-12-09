@@ -101,6 +101,7 @@ PT_BR_MESSAGES = Messages(
     err_empty_command="O comando não pode estar vazio",
     err_required_fields="ID e Nome do job são obrigatórios.",
     err_invalid_time="Formato de hora inválido. Use HH:MM.",
+    err_invalid_herdr_terminal="Nome de terminal inválido: não pode começar com '-'.",
     lbl_target_type="Destino de Execução:",
     target_opt_terminal="Janela de Terminal",
     target_opt_herdr="Herdr App",

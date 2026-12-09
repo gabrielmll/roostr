@@ -1,6 +1,8 @@
 import shlex
 from datetime import datetime, time
 
+import pytest
+
 from roostr.domain.enums import ActionType, AIHarness, TargetType, TerminalApp, ToleranceMode
 from roostr.domain.models import (
     HARNESS_INFO,
@@ -384,3 +386,16 @@ def test_open_tab_if_missing_warning_rule_ignores_terminal_mode():
 
     terminal_mode = HerdrTargetConfig(space="Roostr", open_tab_if_missing=False, terminal="my-agent")
     assert terminal_mode.open_tab_if_missing_is_ineffective is False
+
+
+def test_herdr_terminal_name_must_not_start_with_dash():
+    from roostr.domain.models import normalize_herdr_terminal
+
+    assert normalize_herdr_terminal(None) is None
+    assert normalize_herdr_terminal("  ") is None
+    assert normalize_herdr_terminal(" my-agent ") == "my-agent"
+    for bad in ("-x", "--all", " -my-agent"):
+        with pytest.raises(ValueError, match="must not start with '-'"):
+            normalize_herdr_terminal(bad)
+        with pytest.raises(ValueError):
+            HerdrTargetConfig(space="Roostr", terminal=bad)

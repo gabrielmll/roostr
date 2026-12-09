@@ -469,7 +469,10 @@ def test_execute_job_named_herdr_terminal_skips_when_missing_and_fails_when_busy
     def make_use_case(get_payload, returncode=0):
         def runner(cmd, **kwargs):
             if cmd[:3] == ["hc", "get", "--json"]:
-                return MagicMock(returncode=returncode, stderr="", stdout=json.dumps(get_payload))
+                # Like real hc: errors go to stderr with an empty stdout
+                if returncode != 0:
+                    return MagicMock(returncode=returncode, stderr=json.dumps(get_payload), stdout="")
+                return MagicMock(returncode=0, stderr="", stdout=json.dumps(get_payload))
             if cmd[0] == "herdr-app" or cmd[:2] in (["hc", "run"], ["hc", "send"]):
                 raise AssertionError(f"unexpected command {cmd}")
             return MagicMock(returncode=0, stderr="", stdout="")

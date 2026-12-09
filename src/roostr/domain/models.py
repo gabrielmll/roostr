@@ -273,6 +273,21 @@ class TerminalTargetConfig:
     target_type: TargetType = field(default=TargetType.TERMINAL, init=False)
 
 
+def normalize_herdr_terminal(value: str | None) -> str | None:
+    """Normalize a Herdr terminal name: blank means "no terminal" (None).
+
+    Raises ValueError for names starting with '-', which `hc` would read as an option.
+    """
+    if value is None:
+        return None
+    name = value.strip()
+    if not name:
+        return None
+    if name.startswith("-"):
+        raise ValueError(f"Invalid Herdr terminal name '{name}': it must not start with '-'")
+    return name
+
+
 @dataclass(slots=True)
 class HerdrTargetConfig:
     space: str
@@ -285,8 +300,7 @@ class HerdrTargetConfig:
 
     def __post_init__(self) -> None:
         # A blank terminal name means "no terminal": keep the tab-based behavior.
-        if self.terminal is not None:
-            self.terminal = self.terminal.strip() or None
+        self.terminal = normalize_herdr_terminal(self.terminal)
 
     @property
     def sends_to_named_terminal(self) -> bool:

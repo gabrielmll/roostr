@@ -1198,3 +1198,56 @@ async def test_form_modal_herdr_terminal_create_edit_clear_and_inspector(storage
         content = str(app.dashboard_screen.query_one("#inspector-details", Static).content)
         assert "Terminal: '" not in content
         assert "Space: 'Roostr'" in content
+
+
+@pytest.mark.asyncio
+async def test_form_modal_rejects_herdr_terminal_starting_with_dash(storage):
+    from textual.widgets import Input, Label, TextArea
+
+    from roostr.ui.screens.form_modal import JobFormModal
+
+    app = RoostrApp(storage=storage, locale="en")
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        await pilot.press("n")
+        await pilot.pause()
+        modal = app.screen
+        assert isinstance(modal, JobFormModal)
+        modal.query_one("#inp-name", Input).value = "Dash Job"
+        modal.query_one("#inp-cwd", Input).value = "/tmp"
+        modal.query_one("#inp-prompt", TextArea).text = "Check open PRs"
+        modal.query_one("#inp-herdr-terminal", Input).value = "-x"
+
+        await pilot.click("#btn-save")
+        await pilot.pause()
+
+        assert storage.get_job("dash-job") is None
+        assert isinstance(app.screen, JobFormModal)
+        assert "must not start with '-'" in str(app.screen.query_one("#error-label", Label).content)
+
+
+@pytest.mark.asyncio
+async def test_job_card_shows_terminal_only_in_terminal_mode(storage):
+    from datetime import time
+
+    from textual.widgets import Label
+
+    from roostr.domain.models import HerdrTargetConfig, Job, SchedulePolicy
+    from roostr.ui.screens.dashboard import JobListItem
+
+    sched = SchedulePolicy((0, 1, 2, 3, 4), time(9, 0))
+    storage.save_job(Job("plain", "Plain", "/tmp", "echo 1", sched, HerdrTargetConfig(space="Agents")))
+    storage.save_job(
+        Job("named", "Named", "/tmp", "echo 1", sched, HerdrTargetConfig(space="Agents", terminal="my-agent"))
+    )
+    app = RoostrApp(storage=storage, locale="en")
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        cards = {item.job.id: item for item in app.dashboard_screen.query(JobListItem)}
+        plain = str(cards["plain"].query_one(".job-card-details", Label).content)
+        named = str(cards["named"].query_one(".job-card-details", Label).content)
+        assert "Herdr (Agents)" in plain
+        assert "Herdr → my-agent" in named
+        assert "(Agents)" not in named

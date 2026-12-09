@@ -101,6 +101,7 @@ EN_MESSAGES = Messages(
     err_empty_command="Command cannot be empty",
     err_required_fields="Job ID and Name are required.",
     err_invalid_time="Invalid time format. Please use HH:MM.",
+    err_invalid_herdr_terminal="Invalid terminal name: it must not start with '-'.",
     lbl_target_type="Execution Target:",
     target_opt_terminal="Terminal Window",
     target_opt_herdr="Herdr App",

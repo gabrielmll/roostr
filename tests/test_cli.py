@@ -875,3 +875,66 @@ def test_cli_job_update_target_herdr_with_herdr_terminal(tmp_path):
     assert target["type"] == "herdr"
     assert target["terminal"] == "my-agent"
     assert "Note:" not in res.stderr
+
+
+def test_cli_rejects_herdr_terminal_starting_with_dash(tmp_path):
+    import json
+
+    runner = CliRunner()
+    db_file = tmp_path / "test.db"
+
+    res = runner.invoke(
+        main, ["--db", str(db_file), "job", "create", "-n", "Bad", "-p", "hi", "--herdr-terminal=-x", "--json"]
+    )
+    assert res.exit_code == 1
+    assert "must not start with '-'" in res.stderr
+    assert json.loads(runner.invoke(main, ["--db", str(db_file), "job", "list", "--json"]).stdout) == []
+
+    runner.invoke(main, ["--db", str(db_file), "job", "create", "-n", "Good", "-p", "hi", "--herdr-terminal", "a1"])
+    res = runner.invoke(main, ["--db", str(db_file), "job", "update", "good", "--herdr-terminal=--all", "--name", "X"])
+    assert res.exit_code == 1
+    assert "must not start with '-'" in res.stderr
+    shown = json.loads(runner.invoke(main, ["--db", str(db_file), "job", "show", "good", "--json"]).stdout)
+    assert shown["name"] == "Good"
+    assert shown["target"]["terminal"] == "a1"
+
+
+def test_cli_job_list_shows_terminal_only_in_terminal_mode(tmp_path):
+    runner = CliRunner()
+    db_file = tmp_path / "test.db"
+    runner.invoke(main, ["--db", str(db_file), "job", "create", "-n", "Plain", "-p", "hi", "--space", "Agents"])
+    runner.invoke(main, ["--db", str(db_file), "job", "create", "-n", "Named", "-p", "hi", "--herdr-terminal", "a1"])
+
+    lines = runner.invoke(main, ["--db", str(db_file), "job", "list"]).stdout.splitlines()
+    plain = next(line for line in lines if line.startswith("plain "))
+    named = next(line for line in lines if line.startswith("named "))
+    assert "herdr/Agents" in plain
+    assert "herdr:a1" in named
+    assert "herdr/" not in named
+
+
+def test_cli_update_target_herdr_notes_cleared_terminal(tmp_path):
+    import json
+
+    runner = CliRunner()
+    db_file = tmp_path / "test.db"
+    runner.invoke(main, ["--db", str(db_file), "job", "create", "-n", "Named", "-p", "hi", "--herdr-terminal", "a1"])
+    runner.invoke(main, ["--db", str(db_file), "job", "create", "-n", "Plain", "-p", "hi"])
+
+    # Behavior is unchanged (the rebuild clears the terminal), but the caller is told
+    res = runner.invoke(main, ["--db", str(db_file), "job", "update", "named", "--target", "herdr", "--json"])
+    assert res.exit_code == 0, res.output
+    assert "terminal" not in json.loads(res.stdout)["target"]
+    assert "terminal 'a1' was cleared; pass --herdr-terminal a1 to keep it" in res.stderr
+
+    # Passing it again keeps it, without the note
+    runner.invoke(main, ["--db", str(db_file), "job", "update", "named", "--herdr-terminal", "a1"])
+    res = runner.invoke(
+        main, ["--db", str(db_file), "job", "update", "named", "--target", "herdr", "--herdr-terminal", "a1"]
+    )
+    assert "was cleared" not in res.stderr
+
+    # Jobs without a terminal: no note
+    res = runner.invoke(main, ["--db", str(db_file), "job", "update", "plain", "--target", "herdr"])
+    assert res.exit_code == 0
+    assert "Note:" not in res.stderr

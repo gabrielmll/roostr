@@ -101,6 +101,7 @@ ES_MESSAGES = Messages(
     err_empty_command="El comando no puede estar vacío",
     err_required_fields="El ID y Nombre del job son obligatorios.",
     err_invalid_time="Formato de hora no válido. Use HH:MM.",
+    err_invalid_herdr_terminal="Nombre de terminal no válido: no puede empezar con '-'.",
     lbl_target_type="Destino de Ejecución:",
     target_opt_terminal="Ventana de Terminal",
     target_opt_herdr="Herdr App",
