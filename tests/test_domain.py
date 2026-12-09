@@ -384,26 +384,87 @@ def test_job_alert_after_minutes_accepts_only_1_to_1439():
         assert job.alert_after_minutes == ok
 
 
-def test_undelivered_streak_alert_start_rules():
+def test_undelivered_streak_alert_rules():
     from roostr.domain.enums import ExecutionStatus, TriggerType
-    from roostr.domain.models import ExecutionRecord, undelivered_streak_alert_start
+    from roostr.domain.models import ExecutionRecord, UndeliveredAlert, undelivered_streak_alert
 
     def rec(hh, mm, status=ExecutionStatus.FAILED, trigger=TriggerType.SCHEDULED, day=7):
         return ExecutionRecord(None, "j", datetime(2026, 12, day, hh, mm), trigger, status)
+
+    def at(day, hh, mm):
+        return datetime(2026, 12, day, hh, mm)
 
     skip = ExecutionStatus.SKIPPED_TARGET_OFFLINE
     ok = ExecutionStatus.SUCCESS
 
     # Off: never alerts.
-    assert undelivered_streak_alert_start([rec(11, 0), rec(9, 0)], None) is None
+    assert undelivered_streak_alert(rec(11, 0), [rec(9, 0)], None) is None
     # Latest run succeeded or was manual: no alert.
-    assert undelivered_streak_alert_start([rec(11, 0, ok), rec(9, 0)], 60) is None
-    assert undelivered_streak_alert_start([rec(11, 0, trigger=TriggerType.MANUAL), rec(9, 0)], 60) is None
-    # Crossing now: alert with the streak start.
-    assert undelivered_streak_alert_start([rec(11, 0, skip), rec(10, 0)], 60) == datetime(2026, 12, 7, 10, 0)
-    # Already crossed on a previous scheduled run: no repeat.
-    assert undelivered_streak_alert_start([rec(11, 15), rec(11, 0), rec(10, 0)], 60) is None
-    # Streak stops at the last success.
-    assert undelivered_streak_alert_start([rec(11, 0), rec(10, 30), rec(10, 0, ok), rec(9, 0)], 60) is None
+    assert undelivered_streak_alert(rec(11, 0, ok), [rec(9, 0)], 60) is None
+    assert undelivered_streak_alert(rec(11, 0, trigger=TriggerType.MANUAL), [rec(9, 0)], 60) is None
+    # Crossing now, no success today: alert with the streak start.
+    assert undelivered_streak_alert(rec(11, 0, skip), [rec(10, 0)], 60) == UndeliveredAlert(at(7, 10, 0))
+    # Already crossed on a previous scheduled run: no repeat (order of `previous` does not matter).
+    assert undelivered_streak_alert(rec(11, 15), [rec(10, 0), rec(11, 0)], 60) is None
+    # Streak stops at the last success, which is reported.
+    assert undelivered_streak_alert(rec(11, 0), [rec(10, 30), rec(10, 0, ok), rec(9, 0)], 60) is None
+    assert undelivered_streak_alert(rec(11, 30), [rec(10, 30), rec(10, 0, ok), rec(9, 0)], 60) == UndeliveredAlert(
+        at(7, 10, 30), last_success=at(7, 10, 0)
+    )
     # Streak stops at the day boundary.
-    assert undelivered_streak_alert_start([rec(0, 30, day=8), rec(23, 0)], 60) is None
+    assert undelivered_streak_alert(rec(0, 30, day=8), [rec(23, 0)], 60) is None
+    # Runs stamped after the latest one (e.g. a manual run recorded meanwhile) are ignored.
+    later_manual = rec(11, 10, trigger=TriggerType.MANUAL)
+    assert undelivered_streak_alert(rec(11, 0), [later_manual, rec(10, 0)], 60) == UndeliveredAlert(at(7, 10, 0))
+    later_success = rec(11, 10, ok, trigger=TriggerType.MANUAL)
+    assert undelivered_streak_alert(rec(11, 0), [later_success, rec(10, 0)], 60) == UndeliveredAlert(at(7, 10, 0))
+
+
+def test_undelivered_alert_message_uses_last_success_when_present():
+    from roostr.domain.models import UndeliveredAlert
+
+    failing = UndeliveredAlert(datetime(2026, 12, 7, 10, 0))
+    assert failing.message("Watcher", "no tab") == "Watcher failing since 10:00: no tab"
+    stalled = UndeliveredAlert(datetime(2026, 12, 7, 10, 30), last_success=datetime(2026, 12, 7, 9, 5))
+    assert stalled.message("Watcher", "no tab") == "Watcher has not delivered since 09:05: no tab"
+
+
+def test_longest_run_span_and_alert_exceeds_run_window():
+    from roostr.domain.enums import ScheduleFrequency, ToleranceMode
+    from roostr.domain.models import Job, SchedulePolicy
+
+    def job(schedule, minutes):
+        return Job(id="j", name="J", cwd="/tmp", command="echo", schedule=schedule, alert_after_minutes=minutes)
+
+    # Daily 09:00 with a 1-hour window: runs 09:00..09:59.
+    daily = SchedulePolicy(time_of_day=time(9, 0), tolerance_mode=ToleranceMode.WINDOW_HOURS, tolerance_value=1)
+    assert daily.longest_run_span_minutes() == 59
+    assert job(daily, 59).alert_exceeds_run_window is False
+    assert job(daily, 60).alert_exceeds_run_window is True
+    # Exact tolerance: almost no window.
+    exact = SchedulePolicy(time_of_day=time(9, 0), tolerance_mode=ToleranceMode.EXACT)
+    assert exact.longest_run_span_minutes() == 1
+    # Several slots: a streak can span from the first slot to the end of the last window.
+    multi = SchedulePolicy(
+        times_of_day=(time(9, 0), time(14, 0)), tolerance_mode=ToleranceMode.UNTIL_HOUR, tolerance_value=16
+    )
+    assert multi.longest_run_span_minutes() == (15 * 60 + 59) - 9 * 60
+    # Interval with a window, and without one.
+    windowed = SchedulePolicy(
+        frequency=ScheduleFrequency.INTERVAL_MINUTES, interval_value=5, start_time=time(8, 0), end_time=time(10, 0)
+    )
+    assert windowed.longest_run_span_minutes() == 120
+    assert job(windowed, 121).alert_exceeds_run_window is True
+    open_interval = SchedulePolicy(frequency=ScheduleFrequency.INTERVAL_MINUTES, interval_value=5)
+    assert open_interval.longest_run_span_minutes() == 1439
+    assert job(open_interval, 1439).alert_exceeds_run_window is False
+    # One-time job: from run_at to the end of its tolerance window.
+    once = SchedulePolicy(
+        frequency=ScheduleFrequency.ONCE,
+        run_at=datetime(2026, 12, 7, 14, 30),
+        tolerance_mode=ToleranceMode.WINDOW_HOURS,
+        tolerance_value=2,
+    )
+    assert once.longest_run_span_minutes() == 120
+    # Off: never "exceeds".
+    assert job(daily, None).alert_exceeds_run_window is False

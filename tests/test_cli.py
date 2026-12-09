@@ -757,40 +757,40 @@ def test_cli_job_alert_after_minutes_create_show_update_and_clone(tmp_path):
     # Without the option: absent from every JSON payload and from the human output.
     res = runner.invoke(main, [*db, "job", "create", "--name", "Plain", "--command", "echo hi", "--json"])
     assert res.exit_code == 0
-    assert "alert_after_minutes" not in json.loads(res.output)
+    assert "alert_after_minutes" not in json.loads(res.stdout)
     show = runner.invoke(main, [*db, "job", "show", "plain"])
     assert show.exit_code == 0
     assert "Alert After" not in show.output
-    assert "alert_after_minutes" not in json.loads(runner.invoke(main, [*db, "job", "show", "plain", "--json"]).output)
-    assert "alert_after_minutes" not in json.loads(runner.invoke(main, [*db, "job", "list", "--json"]).output)[0]
+    assert "alert_after_minutes" not in json.loads(runner.invoke(main, [*db, "job", "show", "plain", "--json"]).stdout)
+    assert "alert_after_minutes" not in json.loads(runner.invoke(main, [*db, "job", "list", "--json"]).stdout)[0]
 
     res = runner.invoke(
         main,
         [*db, "job", "create", "--name", "Watcher", "--command", "echo ping", "--alert-after-minutes", "45", "--json"],
     )
     assert res.exit_code == 0
-    assert json.loads(res.output)["alert_after_minutes"] == 45
+    assert json.loads(res.stdout)["alert_after_minutes"] == 45
 
     show = runner.invoke(main, [*db, "job", "show", "watcher"])
     assert "Alert After:  45 min without success" in show.output
     show_json = runner.invoke(main, [*db, "job", "show", "watcher", "--json"])
-    assert json.loads(show_json.output)["alert_after_minutes"] == 45
+    assert json.loads(show_json.stdout)["alert_after_minutes"] == 45
 
     clone = runner.invoke(main, [*db, "job", "clone", "watcher", "--name", "Watcher 2", "--json"])
     assert clone.exit_code == 0
-    assert json.loads(clone.output)["alert_after_minutes"] == 45
+    assert json.loads(clone.stdout)["alert_after_minutes"] == 45
 
     # Updating something else keeps the alert.
     res = runner.invoke(main, [*db, "job", "update", "watcher", "--name", "Watcher B", "--json"])
-    assert json.loads(res.output)["alert_after_minutes"] == 45
+    assert json.loads(res.stdout)["alert_after_minutes"] == 45
 
     res = runner.invoke(main, [*db, "job", "update", "watcher", "--alert-after-minutes", "90", "--json"])
-    assert json.loads(res.output)["alert_after_minutes"] == 90
+    assert json.loads(res.stdout)["alert_after_minutes"] == 90
 
     # 0 turns it off.
     res = runner.invoke(main, [*db, "job", "update", "watcher", "--alert-after-minutes", "0", "--json"])
     assert res.exit_code == 0
-    assert "alert_after_minutes" not in json.loads(res.output)
+    assert "alert_after_minutes" not in json.loads(res.stdout)
     assert "Alert After" not in runner.invoke(main, [*db, "job", "show", "watcher"]).output
 
     for bad_value in ("-5", "1440"):
@@ -801,4 +801,63 @@ def test_cli_job_alert_after_minutes_create_show_update_and_clone(tmp_path):
     )
     assert bad.exit_code != 0
     ok = runner.invoke(main, [*db, "job", "update", "watcher", "--alert-after-minutes", "1439", "--json"])
-    assert json.loads(ok.output)["alert_after_minutes"] == 1439
+    assert json.loads(ok.stdout)["alert_after_minutes"] == 1439
+
+
+def test_cli_job_alert_after_minutes_warns_when_longer_than_run_window(tmp_path):
+    import json
+
+    runner = CliRunner()
+    db = ["--db", str(tmp_path / "alert-window.db")]
+    base = ["job", "create", "--command", "echo", "--times", "09:00", "--tolerance", "window_hours"]
+
+    # Fits in a 1-hour window (09:00..09:59): no warning.
+    res = runner.invoke(main, [*db, *base, "--name", "Fits", "--alert-after-minutes", "30", "--json"])
+    assert res.exit_code == 0
+    assert res.stderr == ""
+
+    # Longer than the window: saved anyway, with a note on stderr; stdout JSON stays clean.
+    res = runner.invoke(main, [*db, *base, "--name", "Too Long", "--alert-after-minutes", "90", "--json"])
+    assert res.exit_code == 0
+    assert json.loads(res.stdout)["alert_after_minutes"] == 90
+    assert "will not fire" in res.stderr
+    assert "59 min" in res.stderr
+
+    # Interval job whose end_time does not leave N minutes.
+    res = runner.invoke(
+        main,
+        [
+            *db,
+            "job",
+            "create",
+            "--name",
+            "Short Interval",
+            "--command",
+            "echo",
+            "--frequency",
+            "interval_minutes",
+            "--interval",
+            "5",
+            "--start-time",
+            "08:00",
+            "--end-time",
+            "09:00",
+            "--alert-after-minutes",
+            "120",
+        ],
+    )
+    assert res.exit_code == 0
+    assert "will not fire" in res.stderr
+
+    # update: widening the window clears the warning; lowering N below the window too.
+    res = runner.invoke(main, [*db, "job", "update", "too-long", "--alert-after-minutes", "120"])
+    assert res.exit_code == 0
+    assert "will not fire" in res.stderr
+    res = runner.invoke(main, [*db, "job", "update", "too-long", "--tolerance-value", "3"])
+    assert res.exit_code == 0
+    assert res.stderr == ""
+
+    # Without the option there is never a note.
+    res = runner.invoke(main, [*db, *base, "--name", "Plain"])
+    assert res.exit_code == 0
+    assert res.stderr == ""

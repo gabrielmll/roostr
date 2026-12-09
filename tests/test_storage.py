@@ -521,31 +521,105 @@ def test_save_and_retrieve_alert_after_minutes(storage):
     assert storage.get_job("watcher").alert_after_minutes is None
 
 
-def test_existing_database_without_alert_column_defaults_to_none(tmp_path):
+V080_SCHEMA = """
+CREATE TABLE jobs (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    command TEXT NOT NULL,
+    days_of_week TEXT NOT NULL,
+    time_of_day TEXT NOT NULL,
+    tolerance_mode TEXT NOT NULL,
+    tolerance_value INTEGER NOT NULL,
+    target_type TEXT NOT NULL,
+    target_config TEXT NOT NULL,
+    is_paused INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    folder TEXT,
+    action_type TEXT NOT NULL DEFAULT 'command',
+    harness TEXT,
+    prompt TEXT,
+    frequency TEXT NOT NULL DEFAULT 'daily',
+    interval_value INTEGER NOT NULL DEFAULT 1,
+    start_time TEXT,
+    end_time TEXT,
+    run_at TEXT
+);
+CREATE TABLE executions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL,
+    timestamp TEXT NOT NULL,
+    trigger_type TEXT NOT NULL,
+    status TEXT NOT NULL,
+    details TEXT NOT NULL,
+    FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE CASCADE
+);
+CREATE TABLE folders (name TEXT PRIMARY KEY);
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE INDEX idx_executions_job_date ON executions(job_id, timestamp, status);
+"""
+
+
+def test_v080_database_without_alert_column_opens_and_migrates(tmp_path):
     import sqlite3
 
-    # Build a database with the v0.8.0 `jobs` schema (no alert_after_minutes column).
-    db_path = tmp_path / "old.db"
-    old = SQLiteStorage(db_path)
-    old.save_job(_alert_job())
-    old.record_execution(
-        ExecutionRecord(None, "watcher", datetime(2026, 12, 7, 9, 0), TriggerType.SCHEDULED, ExecutionStatus.SUCCESS)
-    )
+    # A database exactly as Roostr v0.8.0 creates it, written without the current code.
+    db_path = tmp_path / "v080.db"
     with sqlite3.connect(db_path) as conn:
-        conn.execute("ALTER TABLE jobs DROP COLUMN alert_after_minutes")
-        assert "alert_after_minutes" not in [c[1] for c in conn.execute("PRAGMA table_info(jobs)")]
+        conn.executescript(V080_SCHEMA)
+        conn.execute(
+            """
+            INSERT INTO jobs (id, name, cwd, command, days_of_week, time_of_day, tolerance_mode,
+                tolerance_value, target_type, target_config, is_paused, created_at, folder,
+                action_type, harness, prompt, frequency, interval_value, start_time, end_time, run_at)
+            VALUES ('watcher', 'Watcher', '/tmp', 'echo ping', '[0, 1, 2, 3, 4]', '09:00', 'window_hours',
+                1, 'terminal', '{"app": "auto", "keep_open": true}', 0, '2026-12-01T08:00:00', 'Work',
+                'command', NULL, NULL, 'daily', 1, NULL, NULL, NULL)
+            """
+        )
+        conn.execute(
+            "INSERT INTO executions (job_id, timestamp, trigger_type, status, details) "
+            "VALUES ('watcher', '2026-12-07T09:00:00', 'scheduled', 'success', 'ok')"
+        )
 
     # Opening it runs the same guarded ALTER TABLE migration used for the other columns.
-    reopened = SQLiteStorage(db_path)
+    storage = SQLiteStorage(db_path)
     with sqlite3.connect(db_path) as conn:
         assert "alert_after_minutes" in [c[1] for c in conn.execute("PRAGMA table_info(jobs)")]
-    assert reopened.get_job("watcher").alert_after_minutes is None
-    assert [j.id for j in reopened.list_jobs()] == ["watcher"]
-    assert reopened.get_last_execution("watcher").status == ExecutionStatus.SUCCESS
-    # Opening again is a no-op (migration is idempotent).
-    SQLiteStorage(db_path)
-    reopened.save_job(_alert_job(30))
+    job = storage.get_job("watcher")
+    assert job is not None
+    assert job.alert_after_minutes is None
+    assert job.folder == "Work"
+    assert [j.id for j in storage.list_jobs()] == ["watcher"]
+    assert storage.get_last_execution("watcher").status == ExecutionStatus.SUCCESS
+
+    # Reopening is a no-op, and the new column is writable.
+    reopened = SQLiteStorage(db_path)
+    job.alert_after_minutes = 30
+    reopened.save_job(job)
     assert reopened.get_job("watcher").alert_after_minutes == 30
+
+
+def test_invalid_stored_alert_after_minutes_reads_as_off_without_breaking_list(storage, caplog):
+    import logging
+    import sqlite3
+
+    storage.save_job(_alert_job(45))
+    other = _alert_job()
+    other.id = "other"
+    other.name = "Other"
+    storage.save_job(other)
+
+    for bad in (0, -3, 5000, "abc"):
+        with sqlite3.connect(storage.db_path) as conn:
+            conn.execute("UPDATE jobs SET alert_after_minutes = ? WHERE id = 'watcher'", (bad,))
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="roostr.storage"):
+            jobs = {j.id: j for j in storage.list_jobs()}
+            assert storage.get_job("watcher").alert_after_minutes is None
+        assert set(jobs) == {"watcher", "other"}
+        assert jobs["watcher"].alert_after_minutes is None
+        assert "invalid alert_after_minutes" in caplog.text
 
 
 def test_get_executions_on_date_returns_that_day_newest_first(storage):

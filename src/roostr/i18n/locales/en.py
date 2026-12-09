@@ -122,6 +122,7 @@ EN_MESSAGES = Messages(
     lbl_prop_alert="Alert",
     alert_after_desc="after {minutes} min without success",
     err_invalid_alert_after_minutes="Alert minutes must be a whole number from 1 to 1439 (or empty to turn it off).",
+    warn_alert_exceeds_run_window='"{name}": alerting after {minutes} min will not fire, because this schedule only runs for {window} min a day. Saved anyway.',
     lbl_frequency="Schedule Frequency:",
     freq_opt_daily="Once a day at defined time",
     freq_opt_interval_hours="Every X hours",

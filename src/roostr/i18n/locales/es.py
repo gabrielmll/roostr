@@ -122,6 +122,7 @@ ES_MESSAGES = Messages(
     lbl_prop_alert="Aviso",
     alert_after_desc="tras {minutes} min sin éxito",
     err_invalid_alert_after_minutes="Los minutos del aviso deben ser un número entero de 1 a 1439 (o vacío para desactivarlo).",
+    warn_alert_exceeds_run_window='"{name}": el aviso tras {minutes} min no se disparará, porque esta programación solo se ejecuta {window} min al día. Guardado de todos modos.',
     lbl_frequency="Frecuencia de Programación:",
     freq_opt_daily="Una vez al día a la hora definida",
     freq_opt_interval_hours="Cada X horas",

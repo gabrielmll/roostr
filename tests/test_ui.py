@@ -1198,3 +1198,56 @@ async def test_form_modal_alert_after_minutes_create_edit_clear_and_inspector(st
         await pilot.pause()
         inspector = app.dashboard_screen.query_one("#inspector-details", Static)
         assert "Alert:" not in str(inspector.content)
+
+
+@pytest.mark.asyncio
+async def test_form_alert_longer_than_run_window_saves_with_warning_toast(storage):
+    from textual.widgets import Input, TextArea
+
+    from roostr.ui.screens.form_modal import JobFormModal
+
+    app = RoostrApp(storage=storage, locale="en")
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        warnings: list[str] = []
+        original_notify = app.notify
+
+        def spy_notify(message, *args, **kwargs):
+            if kwargs.get("severity") == "warning":
+                warnings.append(str(message))
+            return original_notify(message, *args, **kwargs)
+
+        app.notify = spy_notify
+
+        await pilot.press("n")
+        await pilot.pause()
+        modal = app.screen
+        assert isinstance(modal, JobFormModal)
+        modal.query_one("#inp-name", Input).value = "Window UI"
+        modal.query_one("#inp-cwd", Input).value = "/tmp"
+        modal.query_one("#inp-prompt", TextArea).text = "Watch sessions"
+        modal.query_one("#inp-alert-after-minutes", Input).value = "30"
+        modal.action_save()
+        await pilot.pause()
+
+        saved = storage.get_job("window-ui")
+        assert saved is not None
+        assert saved.alert_exceeds_run_window is False
+        assert warnings == []
+
+        span = saved.schedule.longest_run_span_minutes()
+        app.dashboard_screen.refresh_jobs(selected_job_id="window-ui")
+        await pilot.pause()
+        await pilot.press("e")
+        await pilot.pause()
+        assert isinstance(app.screen, JobFormModal)
+        app.screen.query_one("#inp-alert-after-minutes", Input).value = str(span + 1)
+        app.screen.action_save()
+        await pilot.pause()
+
+        # Saved anyway (not refused), with a warning toast.
+        assert storage.get_job("window-ui").alert_after_minutes == span + 1
+        assert len(warnings) == 1
+        assert "will not fire" in warnings[0]
+        assert f"{span} min" in warnings[0]

@@ -122,6 +122,7 @@ PT_BR_MESSAGES = Messages(
     lbl_prop_alert="Aviso",
     alert_after_desc="após {minutes} min sem sucesso",
     err_invalid_alert_after_minutes="Os minutos do aviso devem ser um número inteiro de 1 a 1439 (ou vazio para desligar).",
+    warn_alert_exceeds_run_window='"{name}": o aviso após {minutes} min não vai disparar, porque esta agenda só roda por {window} min no dia. Salvo mesmo assim.',
     lbl_frequency="Frequência do Agendamento:",
     freq_opt_daily="Uma vez ao dia no horário definido",
     freq_opt_interval_hours="A cada X horas",

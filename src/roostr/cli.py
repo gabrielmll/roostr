@@ -606,11 +606,22 @@ def job_create(
 
     use_case.create_job(new_job)
     _warn_open_tab_if_missing_without_reuse(new_job.target)
+    _warn_alert_exceeds_run_window(new_job)
 
     if json_output:
         click.echo(json.dumps(new_job.to_dict(), indent=2))
     else:
         click.echo(f"✓ Created job '{new_job.name}' (id: {new_job.id})")
+
+
+def _warn_alert_exceeds_run_window(job: Job) -> None:
+    if job.alert_exceeds_run_window:
+        click.echo(
+            f"Warning: --alert-after-minutes {job.alert_after_minutes} is longer than this job can keep "
+            f"running in one day ({job.schedule.longest_run_span_minutes()} min between its first and last "
+            "accepted run), so the alert will not fire. The setting was saved anyway.",
+            err=True,
+        )
 
 
 def _warn_open_tab_if_missing_without_reuse(target: object) -> None:
@@ -831,6 +842,7 @@ def job_update(
     use_case.update_job(job)
     if open_tab_if_missing is not None or reuse_open_tab is not None:
         _warn_open_tab_if_missing_without_reuse(job.target)
+    _warn_alert_exceeds_run_window(job)
 
     if json_output:
         click.echo(json.dumps(job.to_dict(), indent=2))

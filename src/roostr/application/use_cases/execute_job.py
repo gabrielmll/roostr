@@ -2,7 +2,7 @@ from datetime import datetime
 
 from roostr.application.ports import JobRepositoryPort, NotificationPort, TargetUnavailableError
 from roostr.domain.enums import ExecutionStatus, ScheduleFrequency, TriggerType
-from roostr.domain.models import ExecutionRecord, undelivered_streak_alert_start
+from roostr.domain.models import ExecutionRecord, undelivered_streak_alert
 from roostr.infrastructure.platform import get_default_notifier
 from roostr.infrastructure.targets.dispatcher import TargetDispatcher
 
@@ -107,6 +107,13 @@ class ExecuteJobUseCase:
             status=status,
             details=message,
         )
+        # Read the day's history before recording, so the rule gets the new run explicitly
+        # instead of guessing which stored row it is (only for jobs that opted in).
+        previous_today = (
+            self.storage.get_executions_on_date(job.id, current_dt.date())
+            if job.alert_after_minutes is not None and status != ExecutionStatus.SUCCESS
+            else []
+        )
         self.storage.record_execution(record)
 
         if status == ExecutionStatus.FAILED:
@@ -127,13 +134,8 @@ class ExecuteJobUseCase:
                     message=f"Execution failed: {message}",
                 )
 
-        if job.alert_after_minutes is not None and status != ExecutionStatus.SUCCESS:
-            history = self.storage.get_executions_on_date(job.id, current_dt.date())
-            streak_start = undelivered_streak_alert_start(history, job.alert_after_minutes)
-            if streak_start is not None:
-                self.notifier.notify(
-                    title=f"Roostr — {job.name}",
-                    message=f"{job.name} has not delivered since {streak_start.strftime('%H:%M')}: {message}",
-                )
+        alert = undelivered_streak_alert(record, previous_today, job.alert_after_minutes)
+        if alert is not None:
+            self.notifier.notify(title=f"Roostr — {job.name}", message=alert.message(job.name, message))
 
         return status, message

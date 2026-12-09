@@ -169,6 +169,7 @@ class RoostrApp(App):
                     self.manage_use_case.create_job(job)
                     created_msg = self.msg.notify_success_created.replace("{name}", job.name)
                     self.notify(created_msg, title=self.msg.title_success, severity="information")
+                    self._warn_alert_exceeds_run_window(job)
                     self.dashboard_screen.refresh_jobs(selected_job_id=job.id)
                 except Exception as e:
                     self.notify(
@@ -192,6 +193,7 @@ class RoostrApp(App):
                     self.manage_use_case.create_job(cloned_job)
                     created_msg = self.msg.notify_success_created.replace("{name}", cloned_job.name)
                     self.notify(created_msg, title=self.msg.title_success, severity="information")
+                    self._warn_alert_exceeds_run_window(cloned_job)
                     self.dashboard_screen.refresh_jobs(selected_job_id=cloned_job.id)
                 except Exception as e:
                     self.notify(
@@ -221,6 +223,7 @@ class RoostrApp(App):
                     self.manage_use_case.update_job(updated_job)
                     msg = self.msg.notify_success_updated.replace("{name}", updated_job.name)
                     self.notify(msg, title=self.msg.title_success, severity="information")
+                    self._warn_alert_exceeds_run_window(updated_job)
                     self.dashboard_screen.refresh_jobs(selected_job_id=updated_job.id)
                 except Exception as e:
                     self.notify(
@@ -228,6 +231,17 @@ class RoostrApp(App):
                     )
 
         self.push_screen(JobFormModal(job=job, messages=self.msg), on_modal_result)
+
+    def _warn_alert_exceeds_run_window(self, job: Job) -> None:
+        if job.alert_exceeds_run_window:
+            self.notify(
+                self.msg.warn_alert_exceeds_run_window.format(
+                    name=job.name,
+                    minutes=job.alert_after_minutes,
+                    window=job.schedule.longest_run_span_minutes(),
+                ),
+                severity="warning",
+            )
 
     def _edit_folder(self, folder_name: str) -> None:
         def on_edit_result(new_name: str | None) -> None:

@@ -1,4 +1,5 @@
 import json
+import logging
 import sqlite3
 from contextlib import contextmanager
 from datetime import date, datetime, time
@@ -15,6 +16,8 @@ from roostr.domain.enums import (
     TriggerType,
 )
 from roostr.domain.models import (
+    ALERT_AFTER_MINUTES_MAX,
+    ALERT_AFTER_MINUTES_MIN,
     AgentAction,
     BackgroundTargetConfig,
     CommandAction,
@@ -27,6 +30,8 @@ from roostr.domain.models import (
     parse_time_string,
     parse_times_list,
 )
+
+logger = logging.getLogger("roostr.storage")
 
 
 class SQLiteStorage:
@@ -531,6 +536,25 @@ class SQLiteStorage:
             )
         return TerminalTargetConfig()
 
+    def _read_alert_after_minutes(self, row: sqlite3.Row) -> int | None:
+        raw = row["alert_after_minutes"] if "alert_after_minutes" in row.keys() else None
+        if raw is None:
+            return None
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            value = None
+        if value is None or not (ALERT_AFTER_MINUTES_MIN <= value <= ALERT_AFTER_MINUTES_MAX):
+            logger.warning(
+                "Ignoring invalid alert_after_minutes=%r for job '%s' (expected %d-%d); treating it as off",
+                raw,
+                row["id"],
+                ALERT_AFTER_MINUTES_MIN,
+                ALERT_AFTER_MINUTES_MAX,
+            )
+            return None
+        return value
+
     def _row_to_job(self, row: sqlite3.Row) -> Job:
         times_of_day = parse_times_list(row["time_of_day"])
         time_of_day = times_of_day[0] if times_of_day else time(8, 0)
@@ -575,9 +599,5 @@ class SQLiteStorage:
             is_paused=bool(row["is_paused"]),
             created_at=datetime.fromisoformat(row["created_at"]),
             folder=folder,
-            alert_after_minutes=(
-                int(row["alert_after_minutes"])
-                if "alert_after_minutes" in row.keys() and row["alert_after_minutes"]
-                else None
-            ),
+            alert_after_minutes=self._read_alert_after_minutes(row),
         )

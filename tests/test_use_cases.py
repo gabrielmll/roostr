@@ -497,7 +497,9 @@ def _stall_use_case(storage):
 
 def _stall_alerts(notifier_mock):
     return [
-        c.kwargs["message"] for c in notifier_mock.notify.call_args_list if "has not delivered" in c.kwargs["message"]
+        c.kwargs["message"]
+        for c in notifier_mock.notify.call_args_list
+        if "has not delivered" in c.kwargs["message"] or "failing since" in c.kwargs["message"]
     ]
 
 
@@ -533,9 +535,7 @@ def test_stall_alert_fires_once_when_skips_cross_threshold(storage):
     assert _stall_alerts(notifier_mock) == []
 
     run(datetime(2026, 12, 7, 11, 0), "skip")
-    assert _stall_alerts(notifier_mock) == [
-        "Watcher has not delivered since 10:00: No open tab 'Main' in space 'Agents'"
-    ]
+    assert _stall_alerts(notifier_mock) == ["Watcher failing since 10:00: No open tab 'Main' in space 'Agents'"]
     assert notifier_mock.notify.call_args.kwargs["title"] == "Roostr — Watcher"
 
     # The streak goes on: no repeated alert.
@@ -562,7 +562,7 @@ def test_stall_alert_resets_after_success(storage):
     run(datetime(2026, 12, 7, 13, 0), "skip")
     alerts = _stall_alerts(notifier_mock)
     assert len(alerts) == 2
-    assert alerts[1].startswith("Watcher has not delivered since 12:00:")
+    assert alerts[1].startswith("Watcher has not delivered since 11:30:")  # last success of the day
 
 
 def test_stall_alert_counts_failures_and_skips_together(storage):
@@ -575,9 +575,7 @@ def test_stall_alert_counts_failures_and_skips_together(storage):
     assert _stall_alerts(notifier_mock) == []
 
     run(datetime(2026, 12, 7, 11, 0), "skip")
-    assert _stall_alerts(notifier_mock) == [
-        "Watcher has not delivered since 10:00: No open tab 'Main' in space 'Agents'"
-    ]
+    assert _stall_alerts(notifier_mock) == ["Watcher failing since 10:00: No open tab 'Main' in space 'Agents'"]
     # Both notifications coexist: the existing failure alert (10:00 and again at 10:45,
     # since the previous run was a skip) and the single stall alert.
     messages = [c.kwargs["message"] for c in notifier_mock.notify.call_args_list]
@@ -598,7 +596,7 @@ def test_stall_alert_streak_does_not_carry_over_to_next_day(storage):
     run(datetime(2026, 12, 8, 1, 0), "skip")
     alerts = _stall_alerts(notifier_mock)
     assert len(alerts) == 1
-    assert alerts[0].startswith("Watcher has not delivered since 00:00:")
+    assert alerts[0].startswith("Watcher failing since 00:00:")
 
 
 def test_stall_alert_ignores_manual_runs_but_still_fires_on_next_scheduled_run(storage):
@@ -630,7 +628,7 @@ def test_stall_alert_resets_after_manual_success(storage):
     run(datetime(2026, 12, 7, 12, 0), "skip")
     alerts = _stall_alerts(notifier_mock)
     assert len(alerts) == 1
-    assert alerts[0].startswith("Watcher has not delivered since 11:00:")
+    assert alerts[0].startswith("Watcher has not delivered since 10:40:")  # the manual success
 
 
 def test_stall_alert_through_daemon_ticks_with_backoff(storage):
@@ -661,4 +659,26 @@ def test_stall_alert_through_daemon_ticks_with_backoff(storage):
     assert [t.strftime("%H:%M") for t in alert_ticks] == ["11:00"]
     delay_after_threshold = alert_ticks[0] - (start + timedelta(minutes=46))
     assert delay_after_threshold <= timedelta(minutes=15)
-    assert notifier_mock.notify.call_args.kwargs["message"].startswith("Watcher has not delivered since 10:00:")
+    assert notifier_mock.notify.call_args.kwargs["message"].startswith("Watcher failing since 10:00:")
+
+
+def test_stall_alert_uses_the_run_just_recorded_even_with_a_later_manual_row(storage):
+    storage.save_job(_stall_job(alert_after_minutes=60))
+    run, notifier_mock = _stall_use_case(storage)
+
+    run(datetime(2026, 12, 7, 10, 0), "skip")
+    # A manual run stamped later than the next scheduled run is already in the history
+    # (e.g. the scheduler received a slightly earlier `now`). It must not be mistaken for the
+    # run just recorded, which would hide the alert.
+    storage.record_execution(
+        ExecutionRecord(
+            id=None,
+            job_id="watcher",
+            timestamp=datetime(2026, 12, 7, 11, 10),
+            trigger_type=TriggerType.MANUAL,
+            status=ExecutionStatus.SKIPPED_TARGET_OFFLINE,
+            details="manual",
+        )
+    )
+    run(datetime(2026, 12, 7, 11, 0), "skip")
+    assert _stall_alerts(notifier_mock) == ["Watcher failing since 10:00: No open tab 'Main' in space 'Agents'"]
