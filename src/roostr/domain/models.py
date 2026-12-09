@@ -377,6 +377,11 @@ HARNESS_INFO: dict[AIHarness, HarnessInfo] = {
 }
 
 
+# The undelivered streak resets at midnight, so a limit of a full day or more could never fire.
+ALERT_AFTER_MINUTES_MIN = 1
+ALERT_AFTER_MINUTES_MAX = 1439
+
+
 @dataclass(slots=True, init=False)
 class Job:
     id: str
@@ -388,6 +393,7 @@ class Job:
     is_paused: bool
     created_at: datetime
     folder: str | None
+    alert_after_minutes: int | None
 
     def __init__(
         self,
@@ -404,6 +410,7 @@ class Job:
         is_paused: bool = False,
         created_at: datetime | None = None,
         folder: str | None = None,
+        alert_after_minutes: int | None = None,
     ) -> None:
         self.id = id
         self.name = name
@@ -452,6 +459,15 @@ class Job:
                 raise ValueError(f"Folder hierarchy cannot exceed 2 levels (got '{folder}')")
             parsed_folder = "/".join(parts) if parts else None
         self.folder = parsed_folder
+
+        if alert_after_minutes is not None and not (
+            ALERT_AFTER_MINUTES_MIN <= alert_after_minutes <= ALERT_AFTER_MINUTES_MAX
+        ):
+            raise ValueError(
+                f"alert_after_minutes must be between {ALERT_AFTER_MINUTES_MIN} and "
+                f"{ALERT_AFTER_MINUTES_MAX} minutes (got {alert_after_minutes})"
+            )
+        self.alert_after_minutes = alert_after_minutes
 
     @property
     def command(self) -> str:
@@ -509,7 +525,7 @@ class Job:
             action_info["harness"] = self.action.harness.value
             action_info["prompt"] = self.action.prompt
 
-        return {
+        data = {
             "id": self.id,
             "name": self.name,
             "cwd": self.cwd,
@@ -530,6 +546,9 @@ class Job:
                 "tolerance_value": self.schedule.tolerance_value,
             },
         }
+        if self.alert_after_minutes is not None:
+            data["alert_after_minutes"] = self.alert_after_minutes
+        return data
 
 
 @dataclass(slots=True)
@@ -550,6 +569,40 @@ class ExecutionRecord:
             "status": self.status.value,
             "details": self.details,
         }
+
+
+def undelivered_streak_alert_start(
+    history: list[ExecutionRecord],
+    alert_after_minutes: int | None,
+) -> datetime | None:
+    """Decide whether the latest run should raise a "job stopped delivering" alert.
+
+    ``history`` holds the job's runs from the latest one's day, newest first, and must
+    include the run just recorded. The streak is every run since the last ``SUCCESS``
+    of that day (any other status counts). Returns the streak's first timestamp when
+    the latest run is the first scheduled run whose streak lasts ``alert_after_minutes``
+    or more, so the alert fires once per streak; otherwise ``None``.
+    """
+    if alert_after_minutes is None or not history:
+        return None
+    latest = history[0]
+    if latest.status == ExecutionStatus.SUCCESS or latest.trigger_type != TriggerType.SCHEDULED:
+        return None
+
+    streak: list[ExecutionRecord] = []
+    for rec in history:
+        if rec.status == ExecutionStatus.SUCCESS or rec.timestamp.date() != latest.timestamp.date():
+            break
+        streak.append(rec)
+
+    start = streak[-1].timestamp
+    threshold = timedelta(minutes=alert_after_minutes)
+    if latest.timestamp - start < threshold:
+        return None
+    already_alerted = any(
+        rec.trigger_type == TriggerType.SCHEDULED and rec.timestamp - start >= threshold for rec in streak[1:]
+    )
+    return None if already_alerted else start
 
 
 _SEMVER_RE = re.compile(r"^v?(\d+(?:\.\d+)*)(?:[-.]?(.*))?$")

@@ -2,7 +2,7 @@ from datetime import datetime
 
 from roostr.application.ports import JobRepositoryPort, NotificationPort, TargetUnavailableError
 from roostr.domain.enums import ExecutionStatus, ScheduleFrequency, TriggerType
-from roostr.domain.models import ExecutionRecord
+from roostr.domain.models import ExecutionRecord, undelivered_streak_alert_start
 from roostr.infrastructure.platform import get_default_notifier
 from roostr.infrastructure.targets.dispatcher import TargetDispatcher
 
@@ -125,6 +125,15 @@ class ExecuteJobUseCase:
                 self.notifier.notify(
                     title=f"Roostr — {job.name}",
                     message=f"Execution failed: {message}",
+                )
+
+        if job.alert_after_minutes is not None and status != ExecutionStatus.SUCCESS:
+            history = self.storage.get_executions_on_date(job.id, current_dt.date())
+            streak_start = undelivered_streak_alert_start(history, job.alert_after_minutes)
+            if streak_start is not None:
+                self.notifier.notify(
+                    title=f"Roostr — {job.name}",
+                    message=f"{job.name} has not delivered since {streak_start.strftime('%H:%M')}: {message}",
                 )
 
         return status, message

@@ -1141,3 +1141,60 @@ async def test_form_modal_herdr_open_tab_if_missing_create_edit_and_inspector(st
         await pilot.pause()
         assert isinstance(app.screen, JobFormModal)
         assert app.screen.query_one("#chk-herdr-open-if-missing", Checkbox).value is False
+
+
+@pytest.mark.asyncio
+async def test_form_modal_alert_after_minutes_create_edit_clear_and_inspector(storage):
+    from textual.widgets import Input, Label, Static, TextArea
+
+    from roostr.ui.screens.form_modal import JobFormModal
+
+    app = RoostrApp(storage=storage, locale="en")
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        await pilot.press("n")
+        await pilot.pause()
+        modal = app.screen
+        assert isinstance(modal, JobFormModal)
+        modal.query_one("#inp-name", Input).value = "Watcher UI"
+        modal.query_one("#inp-cwd", Input).value = "/tmp"
+        modal.query_one("#inp-prompt", TextArea).text = "Watch sessions"
+        alert_input = modal.query_one("#inp-alert-after-minutes", Input)
+        assert alert_input.value == ""
+
+        # Invalid values are rejected and nothing is saved.
+        for bad in ("abc", "0", "-1", "1440"):
+            modal.query_one("#error-label", Label).update("")
+            alert_input.value = bad
+            modal.action_save()
+            await pilot.pause()
+            assert storage.get_job("watcher-ui") is None, bad
+            assert "Alert minutes" in str(modal.query_one("#error-label", Label).content), bad
+
+        alert_input.value = "30"
+        modal.action_save()
+        await pilot.pause()
+        saved = storage.get_job("watcher-ui")
+        assert saved is not None
+        assert saved.alert_after_minutes == 30
+
+        app.dashboard_screen.refresh_jobs(selected_job_id="watcher-ui")
+        await pilot.pause()
+        inspector = app.dashboard_screen.query_one("#inspector-details", Static)
+        assert "after 30 min without success" in str(inspector.content)
+
+        await pilot.press("e")
+        await pilot.pause()
+        assert isinstance(app.screen, JobFormModal)
+        edit_input = app.screen.query_one("#inp-alert-after-minutes", Input)
+        assert edit_input.value == "30"
+        edit_input.value = ""
+        await pilot.click("#btn-save")
+        await pilot.pause()
+        assert storage.get_job("watcher-ui").alert_after_minutes is None
+
+        app.dashboard_screen.refresh_jobs(selected_job_id="watcher-ui")
+        await pilot.pause()
+        inspector = app.dashboard_screen.query_one("#inspector-details", Static)
+        assert "Alert:" not in str(inspector.content)

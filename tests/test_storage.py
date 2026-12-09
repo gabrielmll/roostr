@@ -497,3 +497,67 @@ def test_storage_target_dict_fallback(storage):
     with patch("roostr.infrastructure.storage.TargetType", return_value="other"):
         fallback = storage._dict_to_target("other", {})
         assert isinstance(fallback, TerminalTargetConfig)
+
+
+def _alert_job(alert_after_minutes=None):
+    return Job(
+        id="watcher",
+        name="Watcher",
+        cwd="/tmp",
+        command="echo ping",
+        schedule=SchedulePolicy(),
+        target=TerminalTargetConfig(app=TerminalApp.AUTO),
+        alert_after_minutes=alert_after_minutes,
+    )
+
+
+def test_save_and_retrieve_alert_after_minutes(storage):
+    storage.save_job(_alert_job(45))
+    assert storage.get_job("watcher").alert_after_minutes == 45
+
+    job = storage.get_job("watcher")
+    job.alert_after_minutes = None
+    storage.save_job(job)
+    assert storage.get_job("watcher").alert_after_minutes is None
+
+
+def test_existing_database_without_alert_column_defaults_to_none(tmp_path):
+    import sqlite3
+
+    # Build a database with the v0.8.0 `jobs` schema (no alert_after_minutes column).
+    db_path = tmp_path / "old.db"
+    old = SQLiteStorage(db_path)
+    old.save_job(_alert_job())
+    old.record_execution(
+        ExecutionRecord(None, "watcher", datetime(2026, 12, 7, 9, 0), TriggerType.SCHEDULED, ExecutionStatus.SUCCESS)
+    )
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("ALTER TABLE jobs DROP COLUMN alert_after_minutes")
+        assert "alert_after_minutes" not in [c[1] for c in conn.execute("PRAGMA table_info(jobs)")]
+
+    # Opening it runs the same guarded ALTER TABLE migration used for the other columns.
+    reopened = SQLiteStorage(db_path)
+    with sqlite3.connect(db_path) as conn:
+        assert "alert_after_minutes" in [c[1] for c in conn.execute("PRAGMA table_info(jobs)")]
+    assert reopened.get_job("watcher").alert_after_minutes is None
+    assert [j.id for j in reopened.list_jobs()] == ["watcher"]
+    assert reopened.get_last_execution("watcher").status == ExecutionStatus.SUCCESS
+    # Opening again is a no-op (migration is idempotent).
+    SQLiteStorage(db_path)
+    reopened.save_job(_alert_job(30))
+    assert reopened.get_job("watcher").alert_after_minutes == 30
+
+
+def test_get_executions_on_date_returns_that_day_newest_first(storage):
+    storage.save_job(_alert_job())
+    for ts in (
+        datetime(2026, 12, 6, 23, 59),
+        datetime(2026, 12, 7, 9, 0),
+        datetime(2026, 12, 7, 10, 0),
+        datetime(2026, 12, 8, 0, 0),
+    ):
+        storage.record_execution(
+            ExecutionRecord(None, "watcher", ts, TriggerType.SCHEDULED, ExecutionStatus.SKIPPED_TARGET_OFFLINE)
+        )
+    records = storage.get_executions_on_date("watcher", date(2026, 12, 7))
+    assert [r.timestamp.hour for r in records] == [10, 9]

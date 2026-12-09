@@ -357,3 +357,53 @@ def test_herdr_open_tab_if_missing_only_applies_with_reuse():
         target = HerdrTargetConfig(space="Roostr", reuse_open_tab=reuse, open_tab_if_missing=open_if_missing)
         assert target.skips_when_tab_missing is skips
         assert target.open_tab_if_missing_is_ineffective is ineffective
+
+
+def test_job_alert_after_minutes_defaults_to_none_and_is_omitted_when_off():
+    from roostr.domain.models import Job, SchedulePolicy
+
+    job = Job(id="j", name="J", cwd="/tmp", command="echo", schedule=SchedulePolicy())
+    assert job.alert_after_minutes is None
+    # Omitted from the payload when off, so existing JSON output is unchanged.
+    assert "alert_after_minutes" not in job.to_dict()
+
+    job = Job(id="j", name="J", cwd="/tmp", command="echo", schedule=SchedulePolicy(), alert_after_minutes=45)
+    assert job.to_dict()["alert_after_minutes"] == 45
+
+
+def test_job_alert_after_minutes_accepts_only_1_to_1439():
+    import pytest
+
+    from roostr.domain.models import Job, SchedulePolicy
+
+    for bad in (0, -1, 1440):
+        with pytest.raises(ValueError, match="alert_after_minutes"):
+            Job(id="j", name="J", cwd="/tmp", command="echo", schedule=SchedulePolicy(), alert_after_minutes=bad)
+    for ok in (1, 1439):
+        job = Job(id="j", name="J", cwd="/tmp", command="echo", schedule=SchedulePolicy(), alert_after_minutes=ok)
+        assert job.alert_after_minutes == ok
+
+
+def test_undelivered_streak_alert_start_rules():
+    from roostr.domain.enums import ExecutionStatus, TriggerType
+    from roostr.domain.models import ExecutionRecord, undelivered_streak_alert_start
+
+    def rec(hh, mm, status=ExecutionStatus.FAILED, trigger=TriggerType.SCHEDULED, day=7):
+        return ExecutionRecord(None, "j", datetime(2026, 12, day, hh, mm), trigger, status)
+
+    skip = ExecutionStatus.SKIPPED_TARGET_OFFLINE
+    ok = ExecutionStatus.SUCCESS
+
+    # Off: never alerts.
+    assert undelivered_streak_alert_start([rec(11, 0), rec(9, 0)], None) is None
+    # Latest run succeeded or was manual: no alert.
+    assert undelivered_streak_alert_start([rec(11, 0, ok), rec(9, 0)], 60) is None
+    assert undelivered_streak_alert_start([rec(11, 0, trigger=TriggerType.MANUAL), rec(9, 0)], 60) is None
+    # Crossing now: alert with the streak start.
+    assert undelivered_streak_alert_start([rec(11, 0, skip), rec(10, 0)], 60) == datetime(2026, 12, 7, 10, 0)
+    # Already crossed on a previous scheduled run: no repeat.
+    assert undelivered_streak_alert_start([rec(11, 15), rec(11, 0), rec(10, 0)], 60) is None
+    # Streak stops at the last success.
+    assert undelivered_streak_alert_start([rec(11, 0), rec(10, 30), rec(10, 0, ok), rec(9, 0)], 60) is None
+    # Streak stops at the day boundary.
+    assert undelivered_streak_alert_start([rec(0, 30, day=8), rec(23, 0)], 60) is None

@@ -111,6 +111,7 @@ class ManageJobsUseCase:
             is_paused=False,
             created_at=datetime.now(),
             folder=source.folder,
+            alert_after_minutes=source.alert_after_minutes,
         )
         self.create_job(cloned)
         return cloned

@@ -17,6 +17,7 @@ from roostr.domain.enums import (
     ToleranceMode,
 )
 from roostr.domain.models import (
+    ALERT_AFTER_MINUTES_MAX,
     AgentAction,
     BackgroundTargetConfig,
     CommandAction,
@@ -367,6 +368,8 @@ def job_show(ctx: click.Context, job_id: str, json_output: bool, db: Path | None
     click.echo(f"Folder:       {job.folder or '(none)'}")
     click.echo(f"Working Dir:  {job.cwd}")
     click.echo(f"Created At:   {job.created_at.strftime('%Y-%m-%d %H:%M:%S')}")
+    if job.alert_after_minutes is not None:
+        click.echo(f"Alert After:  {job.alert_after_minutes} min without success")
     click.echo()
     click.echo("Action:")
     click.echo(f"  Type:       {job.action.action_type.value}")
@@ -475,6 +478,12 @@ def job_show(ctx: click.Context, job_id: str, json_output: bool, db: Path | None
 )
 @click.option("--keep-open/--no-keep-open", default=True, help="Keep terminal window open after run.")
 @click.option("--notify/--no-notify", default=True, help="Show desktop notification on background run.")
+@click.option(
+    "--alert-after-minutes",
+    type=click.IntRange(min=0, max=ALERT_AFTER_MINUTES_MAX),
+    default=None,
+    help="Desktop alert once when scheduled runs have not succeeded for N minutes (failures or skips, same day; 1-1439). Off by default; 0 = off.",
+)
 @click.option("--paused", is_flag=True, default=False, help="Create job in paused state.")
 @click.option("--json", "json_output", is_flag=True, help="Output created job as JSON.")
 @click.option("--db", type=click.Path(path_type=Path), default=None, help="Custom path to SQLite database.")
@@ -505,6 +514,7 @@ def job_create(
     terminal_app: str,
     keep_open: bool,
     notify: bool,
+    alert_after_minutes: int | None,
     paused: bool,
     json_output: bool,
     db: Path | None,
@@ -591,6 +601,7 @@ def job_create(
         action=action,
         is_paused=paused,
         folder=folder,
+        alert_after_minutes=alert_after_minutes or None,
     )
 
     use_case.create_job(new_job)
@@ -667,6 +678,12 @@ def _warn_open_tab_if_missing_without_reuse(target: object) -> None:
 )
 @click.option("--keep-open/--no-keep-open", default=None, help="Keep terminal open after run.")
 @click.option("--notify/--no-notify", default=None, help="Notify on background run.")
+@click.option(
+    "--alert-after-minutes",
+    type=click.IntRange(min=0, max=ALERT_AFTER_MINUTES_MAX),
+    default=None,
+    help="Desktop alert once when scheduled runs have not succeeded for N minutes (1-1439). 0 turns the alert off.",
+)
 @click.option("--json", "json_output", is_flag=True, help="Output updated job as JSON.")
 @click.option("--db", type=click.Path(path_type=Path), default=None, help="Custom path to SQLite database.")
 @click.pass_context
@@ -694,6 +711,7 @@ def job_update(
     terminal_app: str | None,
     keep_open: bool | None,
     notify: bool | None,
+    alert_after_minutes: int | None,
     json_output: bool,
     db: Path | None,
 ) -> None:
@@ -718,6 +736,9 @@ def job_update(
             job.folder = None
         else:
             job.folder = folder
+
+    if alert_after_minutes is not None:
+        job.alert_after_minutes = alert_after_minutes or None
 
     # Update Action
     if command is not None:

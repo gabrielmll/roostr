@@ -1219,6 +1219,12 @@ class DashboardScreen(Screen):
             target_str = f"{self.msg.target_opt_background} ({self.msg.target_opt_headless})"
 
         folder_info = f"[dim]{self.msg.lbl_prop_folder}:[/]    [bold]{job.folder}[/]\n" if job.folder else ""
+        alert_info = (
+            f"[dim]{self.msg.lbl_prop_alert}:[/]     [bold]"
+            f"{self.msg.alert_after_desc.format(minutes=job.alert_after_minutes)}[/]\n"
+            if job.alert_after_minutes is not None
+            else ""
+        )
 
         primary_color = (
             self.app.current_theme.primary
@@ -1252,7 +1258,7 @@ class DashboardScreen(Screen):
 [dim]{self.msg.lbl_prop_time}:[/]      [bold]{time_display}[/]
 [dim]{self.msg.lbl_prop_days}:[/]      [bold]{days_semantic}[/]
 [dim]{self.msg.lbl_prop_policy}:[/]    [bold]{tol_str}[/]
-
+{alert_info}
 [bold {primary_color}]{self.msg.inspector_execution}[/]
 [dim]{self.msg.lbl_prop_cwd}:[/]       [bold]{job.cwd}[/]
 {action_markup}

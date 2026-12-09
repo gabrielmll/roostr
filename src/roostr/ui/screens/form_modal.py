@@ -25,6 +25,8 @@ from roostr.domain.enums import (
     ToleranceMode,
 )
 from roostr.domain.models import (
+    ALERT_AFTER_MINUTES_MAX,
+    ALERT_AFTER_MINUTES_MIN,
     AgentAction,
     BackgroundTargetConfig,
     CommandAction,
@@ -603,6 +605,15 @@ class JobFormModal(ModalScreen[Job | None]):
                                 value=bg_log,
                             )
 
+                        yield Label(self.msg.lbl_alert_after_minutes, classes="field-label")
+                        initial_alert = (
+                            str(self.job.alert_after_minutes)
+                            if (self.job and self.job.alert_after_minutes is not None)
+                            else ""
+                        )
+                        yield Input(id="inp-alert-after-minutes", value=initial_alert)
+                        yield Label(self.msg.lbl_alert_after_minutes_hint, classes="field-hint")
+
             yield Label("", id="error-label")
 
             with Horizontal(classes="button-row"):
@@ -818,6 +829,17 @@ class JobFormModal(ModalScreen[Job | None]):
             interval_value=interval_val,
         )
 
+        alert_str = self.query_one("#inp-alert-after-minutes", Input).value.strip()
+        alert_after_minutes: int | None = None
+        if alert_str:
+            try:
+                alert_after_minutes = int(alert_str)
+            except ValueError:
+                alert_after_minutes = 0
+            if not (ALERT_AFTER_MINUTES_MIN <= alert_after_minutes <= ALERT_AFTER_MINUTES_MAX):
+                error_label.update(self.msg.err_invalid_alert_after_minutes)
+                return
+
         target: TargetConfig
         if target_type == "terminal":
             app_val = self.query_one("#sel-terminal-app", Select).value
@@ -856,5 +878,6 @@ class JobFormModal(ModalScreen[Job | None]):
             is_paused=False if self.is_clone else (self.job.is_paused if self.job else False),
             created_at=None if self.is_clone else (self.job.created_at if self.job else None),
             folder=self.job.folder if self.job else None,
+            alert_after_minutes=alert_after_minutes,
         )
         self.dismiss(job)

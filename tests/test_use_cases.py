@@ -447,3 +447,218 @@ def test_execute_job_target_unavailable_records_skip_without_notification(storag
     # Skips never consume a one-time job
     assert storage.has_terminal_execution(once_job.id) is False
     assert storage.has_terminal_execution(daily_job.id) is False
+
+
+# --- Alert when a job stops delivering (alert_after_minutes) ---
+
+
+def _stall_job(alert_after_minutes=None):
+    from roostr.domain.enums import ScheduleFrequency
+
+    return Job(
+        id="watcher",
+        name="Watcher",
+        cwd="/tmp",
+        command="echo ping",
+        schedule=SchedulePolicy(
+            days_of_week=(0, 1, 2, 3, 4, 5, 6),
+            frequency=ScheduleFrequency.INTERVAL_MINUTES,
+            interval_value=1,
+        ),
+        target=TerminalTargetConfig(app=TerminalApp.AUTO),
+        alert_after_minutes=alert_after_minutes,
+    )
+
+
+def _stall_use_case(storage):
+    from roostr.application.ports import TargetUnavailableError
+
+    outcomes: dict[datetime, str] = {}
+
+    def dispatch(job, dt):
+        outcome = outcomes[dt]
+        if outcome == "skip":
+            raise TargetUnavailableError("No open tab 'Main' in space 'Agents'")
+        if outcome == "fail":
+            return False, "Herdr is not running"
+        return True, "Sent prompt"
+
+    dispatcher_mock = MagicMock()
+    dispatcher_mock.dispatch.side_effect = dispatch
+    notifier_mock = MagicMock()
+    use_case = ExecuteJobUseCase(storage=storage, dispatcher=dispatcher_mock, notifier=notifier_mock)
+
+    def run(dt: datetime, outcome: str, force: bool = False):
+        outcomes[dt] = outcome
+        return use_case.execute("watcher", now=dt, force=force)
+
+    return run, notifier_mock
+
+
+def _stall_alerts(notifier_mock):
+    return [
+        c.kwargs["message"] for c in notifier_mock.notify.call_args_list if "has not delivered" in c.kwargs["message"]
+    ]
+
+
+def _every(start: datetime, minutes: int, count: int):
+    from datetime import timedelta
+
+    return [start + timedelta(minutes=minutes * i) for i in range(count)]
+
+
+def test_stall_alert_off_by_default_keeps_current_notifications(storage):
+    storage.save_job(_stall_job())
+    run, notifier_mock = _stall_use_case(storage)
+
+    # Three hours of skipped runs: no notification at all, as before.
+    for dt in _every(datetime(2026, 12, 7, 10, 0), 15, 13):
+        assert run(dt, "skip")[0] == ExecutionStatus.SKIPPED_TARGET_OFFLINE
+    notifier_mock.notify.assert_not_called()
+
+    # Then failures: only the existing once-a-day failure notification.
+    for dt in _every(datetime(2026, 12, 7, 13, 15), 15, 8):
+        assert run(dt, "fail")[0] == ExecutionStatus.FAILED
+    assert notifier_mock.notify.call_count == 1
+    assert notifier_mock.notify.call_args.kwargs["message"].startswith("Execution failed:")
+    assert storage.get_job("watcher").alert_after_minutes is None
+
+
+def test_stall_alert_fires_once_when_skips_cross_threshold(storage):
+    storage.save_job(_stall_job(alert_after_minutes=60))
+    run, notifier_mock = _stall_use_case(storage)
+
+    for dt in _every(datetime(2026, 12, 7, 10, 0), 15, 4):  # 10:00 .. 10:45
+        run(dt, "skip")
+    assert _stall_alerts(notifier_mock) == []
+
+    run(datetime(2026, 12, 7, 11, 0), "skip")
+    assert _stall_alerts(notifier_mock) == [
+        "Watcher has not delivered since 10:00: No open tab 'Main' in space 'Agents'"
+    ]
+    assert notifier_mock.notify.call_args.kwargs["title"] == "Roostr — Watcher"
+
+    # The streak goes on: no repeated alert.
+    for dt in _every(datetime(2026, 12, 7, 11, 15), 15, 8):
+        run(dt, "skip")
+    assert len(_stall_alerts(notifier_mock)) == 1
+    assert notifier_mock.notify.call_count == 1
+
+
+def test_stall_alert_resets_after_success(storage):
+    storage.save_job(_stall_job(alert_after_minutes=60))
+    run, notifier_mock = _stall_use_case(storage)
+
+    for dt in _every(datetime(2026, 12, 7, 10, 0), 15, 6):  # 10:00 .. 11:15
+        run(dt, "skip")
+    assert len(_stall_alerts(notifier_mock)) == 1
+
+    assert run(datetime(2026, 12, 7, 11, 30), "ok")[0] == ExecutionStatus.SUCCESS
+
+    for dt in _every(datetime(2026, 12, 7, 12, 0), 15, 4):  # 12:00 .. 12:45
+        run(dt, "skip")
+    assert len(_stall_alerts(notifier_mock)) == 1
+
+    run(datetime(2026, 12, 7, 13, 0), "skip")
+    alerts = _stall_alerts(notifier_mock)
+    assert len(alerts) == 2
+    assert alerts[1].startswith("Watcher has not delivered since 12:00:")
+
+
+def test_stall_alert_counts_failures_and_skips_together(storage):
+    storage.save_job(_stall_job(alert_after_minutes=60))
+    run, notifier_mock = _stall_use_case(storage)
+
+    run(datetime(2026, 12, 7, 10, 0), "fail")
+    run(datetime(2026, 12, 7, 10, 30), "skip")
+    run(datetime(2026, 12, 7, 10, 45), "fail")
+    assert _stall_alerts(notifier_mock) == []
+
+    run(datetime(2026, 12, 7, 11, 0), "skip")
+    assert _stall_alerts(notifier_mock) == [
+        "Watcher has not delivered since 10:00: No open tab 'Main' in space 'Agents'"
+    ]
+    # Both notifications coexist: the existing failure alert (10:00 and again at 10:45,
+    # since the previous run was a skip) and the single stall alert.
+    messages = [c.kwargs["message"] for c in notifier_mock.notify.call_args_list]
+    assert messages[0] == "Execution failed: Herdr is not running"
+    assert len(messages) == 3
+
+
+def test_stall_alert_streak_does_not_carry_over_to_next_day(storage):
+    storage.save_job(_stall_job(alert_after_minutes=60))
+    run, notifier_mock = _stall_use_case(storage)
+
+    for dt in _every(datetime(2026, 12, 7, 23, 15), 15, 3):  # 23:15 .. 23:45
+        run(dt, "skip")
+    run(datetime(2026, 12, 8, 0, 0), "skip")
+    run(datetime(2026, 12, 8, 0, 30), "skip")
+    assert _stall_alerts(notifier_mock) == []
+
+    run(datetime(2026, 12, 8, 1, 0), "skip")
+    alerts = _stall_alerts(notifier_mock)
+    assert len(alerts) == 1
+    assert alerts[0].startswith("Watcher has not delivered since 00:00:")
+
+
+def test_stall_alert_ignores_manual_runs_but_still_fires_on_next_scheduled_run(storage):
+    storage.save_job(_stall_job(alert_after_minutes=60))
+    run, notifier_mock = _stall_use_case(storage)
+
+    run(datetime(2026, 12, 7, 10, 0), "skip")
+    run(datetime(2026, 12, 7, 10, 30), "skip")
+    run(datetime(2026, 12, 7, 11, 0), "skip", force=True)  # manual run crosses the limit
+    assert _stall_alerts(notifier_mock) == []
+
+    run(datetime(2026, 12, 7, 11, 5), "skip")
+    assert len(_stall_alerts(notifier_mock)) == 1
+
+
+def test_stall_alert_resets_after_manual_success(storage):
+    storage.save_job(_stall_job(alert_after_minutes=60))
+    run, notifier_mock = _stall_use_case(storage)
+
+    run(datetime(2026, 12, 7, 10, 0), "skip")
+    run(datetime(2026, 12, 7, 10, 30), "skip")
+    assert run(datetime(2026, 12, 7, 10, 40), "ok", force=True)[0] == ExecutionStatus.SUCCESS
+
+    # Without the manual success the streak would date from 10:00 and alert at 11:00.
+    run(datetime(2026, 12, 7, 11, 0), "skip")
+    run(datetime(2026, 12, 7, 11, 30), "skip")
+    assert _stall_alerts(notifier_mock) == []
+
+    run(datetime(2026, 12, 7, 12, 0), "skip")
+    alerts = _stall_alerts(notifier_mock)
+    assert len(alerts) == 1
+    assert alerts[0].startswith("Watcher has not delivered since 11:00:")
+
+
+def test_stall_alert_through_daemon_ticks_with_backoff(storage):
+    from datetime import timedelta
+
+    from roostr.application.ports import TargetUnavailableError
+    from roostr.application.use_cases.daemon import DaemonSchedulerUseCase
+
+    storage.save_job(_stall_job(alert_after_minutes=46))
+    dispatcher_mock = MagicMock()
+    dispatcher_mock.dispatch.side_effect = TargetUnavailableError("No open tab 'Main' in space 'Agents'")
+    notifier_mock = MagicMock()
+    executor = ExecuteJobUseCase(storage=storage, dispatcher=dispatcher_mock, notifier=notifier_mock)
+    daemon = DaemonSchedulerUseCase(storage=storage, execute_job_use_case=executor)
+
+    start = datetime(2026, 12, 7, 10, 0)
+    attempts, alert_ticks = [], []
+    for offset in range(91):
+        now = start + timedelta(minutes=offset, milliseconds=350)  # real ticks land a bit after the minute
+        before = notifier_mock.notify.call_count
+        if daemon.tick(now):
+            attempts.append(now.strftime("%H:%M"))
+        if notifier_mock.notify.call_count > before:
+            alert_ticks.append(now)
+
+    # The #8 backoff spaces the skips out, so the alert waits for the first run past the limit.
+    assert attempts == ["10:00", "10:01", "10:03", "10:07", "10:15", "10:30", "10:45", "11:00", "11:15", "11:30"]
+    assert [t.strftime("%H:%M") for t in alert_ticks] == ["11:00"]
+    delay_after_threshold = alert_ticks[0] - (start + timedelta(minutes=46))
+    assert delay_after_threshold <= timedelta(minutes=15)
+    assert notifier_mock.notify.call_args.kwargs["message"].startswith("Watcher has not delivered since 10:00:")
