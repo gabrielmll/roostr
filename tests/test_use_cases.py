@@ -447,3 +447,51 @@ def test_execute_job_target_unavailable_records_skip_without_notification(storag
     # Skips never consume a one-time job
     assert storage.has_terminal_execution(once_job.id) is False
     assert storage.has_terminal_execution(daily_job.id) is False
+
+
+def test_execute_job_named_herdr_terminal_skips_when_missing_and_fails_when_busy(storage):
+    import json
+
+    from roostr.domain.models import HerdrTargetConfig
+    from roostr.infrastructure.targets.dispatcher import TargetDispatcher
+    from roostr.infrastructure.targets.herdr import HerdrTargetAdapter
+
+    job = Job(
+        id="agent-watch",
+        name="Agent Watch",
+        cwd="/tmp",
+        command="claude 'Check open PRs'",
+        schedule=SchedulePolicy((0, 1, 2, 3, 4, 5, 6), time(9, 0)),
+        target=HerdrTargetConfig(space="Agents", terminal="my-agent"),
+    )
+    storage.save_job(job)
+
+    def make_use_case(get_payload, returncode=0):
+        def runner(cmd, **kwargs):
+            if cmd[:3] == ["hc", "get", "--json"]:
+                return MagicMock(returncode=returncode, stderr="", stdout=json.dumps(get_payload))
+            if cmd[0] == "herdr-app" or cmd[:2] in (["hc", "run"], ["hc", "send"]):
+                raise AssertionError(f"unexpected command {cmd}")
+            return MagicMock(returncode=0, stderr="", stdout="")
+
+        dispatcher = TargetDispatcher(
+            terminal_adapter=MagicMock(),
+            herdr_adapter=HerdrTargetAdapter(cmd_runner=runner, sleep_fn=lambda _: None),
+            background_adapter=MagicMock(),
+        )
+        notifier = MagicMock()
+        return ExecuteJobUseCase(storage=storage, dispatcher=dispatcher, notifier=notifier), notifier
+
+    # Missing terminal: recorded as skipped, no notification
+    use_case, notifier = make_use_case({"error": {"kind": "not_found", "message": 'no terminal "my-agent"'}}, 3)
+    status, msg = use_case.execute(job.id, now=datetime(2026, 12, 7, 9, 0))
+    assert status == ExecutionStatus.SKIPPED_TARGET_OFFLINE
+    assert "Terminal 'my-agent' not found" in msg
+    notifier.notify.assert_not_called()
+
+    # Busy terminal: still a failure with a notification, as today
+    use_case, notifier = make_use_case({"state": "live", "status": {"state": "working"}})
+    status, msg = use_case.execute(job.id, now=datetime(2026, 12, 7, 9, 1))
+    assert status == ExecutionStatus.FAILED
+    assert "not ready (status: working)" in msg
+    notifier.notify.assert_called_once()

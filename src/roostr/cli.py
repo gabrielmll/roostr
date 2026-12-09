@@ -401,6 +401,8 @@ def job_show(ctx: click.Context, job_id: str, json_output: bool, db: Path | None
         click.echo(f"  Keep Open:  {job.target.keep_open}")
         click.echo(f"  Reuse Tab:  {job.target.reuse_open_tab}")
         click.echo(f"  If Missing: {'open' if job.target.open_tab_if_missing else 'skip'}")
+        if job.target.sends_to_named_terminal:
+            click.echo(f"  Terminal:   {job.target.terminal}")
     elif isinstance(job.target, TerminalTargetConfig):
         click.echo(f"  App:        {job.target.app.value}")
         click.echo(f"  Keep Open:  {job.target.keep_open}")
@@ -468,6 +470,12 @@ def job_show(ctx: click.Context, job_id: str, json_output: bool, db: Path | None
     help="With --reuse-open-tab, open a new Herdr tab when no matching tab exists (default). With --no-open-tab-if-missing, skip the run instead (recorded as skipped_target_offline, retried on the next tick).",
 )
 @click.option(
+    "--herdr-terminal",
+    "herdr_terminal",
+    default=None,
+    help="Send each run to this existing Herdr terminal by name (as in `hc send NAME`) instead of looking up a tab. Space, tab template and tab reuse are then ignored; a new tab is never opened, and a missing or finished terminal skips the run (skipped_target_offline).",
+)
+@click.option(
     "--terminal-app",
     type=click.Choice(["auto", "terminal", "ghostty", "iterm2", "kitty"], case_sensitive=False),
     default="auto",
@@ -502,6 +510,7 @@ def job_create(
     tab_template: str,
     reuse_open_tab: bool,
     open_tab_if_missing: bool,
+    herdr_terminal: str | None,
     terminal_app: str,
     keep_open: bool,
     notify: bool,
@@ -576,6 +585,7 @@ def job_create(
             keep_open=keep_open,
             reuse_open_tab=reuse_open_tab,
             open_tab_if_missing=open_tab_if_missing,
+            terminal=herdr_terminal,
         )
     elif target_type == TargetType.TERMINAL:
         target_cfg = TerminalTargetConfig(app=TerminalApp(terminal_app.lower()), keep_open=keep_open)
@@ -595,11 +605,36 @@ def job_create(
 
     use_case.create_job(new_job)
     _warn_open_tab_if_missing_without_reuse(new_job.target)
+    _note_herdr_terminal_options(ctx, new_job.target, herdr_terminal)
 
     if json_output:
         click.echo(json.dumps(new_job.to_dict(), indent=2))
     else:
         click.echo(f"✓ Created job '{new_job.name}' (id: {new_job.id})")
+
+
+HERDR_TAB_OPTIONS = ("space", "tab_template", "reuse_open_tab", "open_tab_if_missing")
+
+
+def _note_herdr_terminal_options(ctx: click.Context, target: object, herdr_terminal: str | None) -> None:
+    """Tell CLI callers on stderr when --herdr-terminal makes tab options moot, or is itself ignored."""
+    if not isinstance(target, HerdrTargetConfig):
+        if herdr_terminal and herdr_terminal.strip():
+            click.echo("Note: --herdr-terminal only applies to Herdr targets and was ignored.", err=True)
+        return
+    if not target.sends_to_named_terminal:
+        return
+    passed = [
+        "--" + name.replace("_", "-")
+        for name in HERDR_TAB_OPTIONS
+        if ctx.get_parameter_source(name) == click.core.ParameterSource.COMMANDLINE
+    ]
+    if passed:
+        click.echo(
+            f"Note: --herdr-terminal is set, so {', '.join(passed)} "
+            "will not be used to dispatch (runs go straight to the terminal).",
+            err=True,
+        )
 
 
 def _warn_open_tab_if_missing_without_reuse(target: object) -> None:
@@ -660,6 +695,12 @@ def _warn_open_tab_if_missing_without_reuse(target: object) -> None:
     help="With reuse enabled, open a new Herdr tab when none matches, or skip the run.",
 )
 @click.option(
+    "--herdr-terminal",
+    "herdr_terminal",
+    default=None,
+    help="Send runs to this existing Herdr terminal by name instead of looking up a tab ('' to clear).",
+)
+@click.option(
     "--terminal-app",
     type=click.Choice(["auto", "terminal", "ghostty", "iterm2", "kitty"], case_sensitive=False),
     default=None,
@@ -691,6 +732,7 @@ def job_update(
     tab_template: str | None,
     reuse_open_tab: bool | None,
     open_tab_if_missing: bool | None,
+    herdr_terminal: str | None,
     terminal_app: str | None,
     keep_open: bool | None,
     notify: bool | None,
@@ -741,6 +783,7 @@ def job_update(
                 keep_open=keep_open if keep_open is not None else True,
                 reuse_open_tab=reuse_open_tab if reuse_open_tab is not None else False,
                 open_tab_if_missing=open_tab_if_missing if open_tab_if_missing is not None else True,
+                terminal=herdr_terminal,
             )
         elif t_type == TargetType.TERMINAL:
             job.target = TerminalTargetConfig(
@@ -764,6 +807,8 @@ def job_update(
                 job.target.reuse_open_tab = reuse_open_tab
             if open_tab_if_missing is not None:
                 job.target.open_tab_if_missing = open_tab_if_missing
+            if herdr_terminal is not None:
+                job.target.terminal = herdr_terminal.strip() or None
         elif isinstance(job.target, TerminalTargetConfig):
             if terminal_app is not None:
                 job.target.app = TerminalApp(terminal_app.lower())
@@ -810,6 +855,7 @@ def job_update(
     use_case.update_job(job)
     if open_tab_if_missing is not None or reuse_open_tab is not None:
         _warn_open_tab_if_missing_without_reuse(job.target)
+    _note_herdr_terminal_options(ctx, job.target, herdr_terminal)
 
     if json_output:
         click.echo(json.dumps(job.to_dict(), indent=2))

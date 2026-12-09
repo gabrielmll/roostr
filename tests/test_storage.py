@@ -125,6 +125,44 @@ def test_save_and_retrieve_herdr_job(storage):
     assert fetched_skip.target.open_tab_if_missing is False
 
 
+def test_herdr_terminal_round_trip_and_legacy_rows(storage):
+    base = Job(
+        id="named-terminal",
+        name="Named Terminal",
+        cwd="/tmp",
+        command="claude 'Check open PRs'",
+        schedule=SchedulePolicy(days_of_week=(0,), time_of_day=time(8, 0)),
+        target=HerdrTargetConfig(space="Agents", terminal="my-agent"),
+    )
+    storage.save_job(base)
+    fetched = storage.get_job("named-terminal")
+    assert fetched is not None
+    assert isinstance(fetched.target, HerdrTargetConfig)
+    assert fetched.target.terminal == "my-agent"
+
+    # Jobs without a terminal keep None
+    base.id = "no-terminal"
+    base.target = HerdrTargetConfig(space="Roostr")
+    storage.save_job(base)
+    fetched = storage.get_job("no-terminal")
+    assert fetched is not None
+    assert isinstance(fetched.target, HerdrTargetConfig)
+    assert fetched.target.terminal is None
+
+    # The stored JSON only carries "terminal" when it is set
+    assert "terminal" not in storage._target_to_dict(HerdrTargetConfig(space="Roostr"))
+    assert storage._target_to_dict(HerdrTargetConfig(space="Roostr", terminal="my-agent"))["terminal"] == "my-agent"
+
+    # Rows saved before the field existed load with terminal=None
+    legacy = {"space": "Roostr", "tab_template": "Daily", "keep_open": True, "reuse_open_tab": True}
+    target = storage._dict_to_target("herdr", legacy)
+    assert isinstance(target, HerdrTargetConfig)
+    assert target.terminal is None
+    blank = storage._dict_to_target("herdr", {**legacy, "terminal": ""})
+    assert isinstance(blank, HerdrTargetConfig)
+    assert blank.terminal is None
+
+
 def test_save_and_retrieve_agent_action_job(storage):
     from roostr.domain.enums import ActionType, AIHarness
     from roostr.domain.models import AgentAction

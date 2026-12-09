@@ -205,6 +205,22 @@ class HerdrTargetAdapter(ExecutionTargetPort):
         if not term_id:
             return False, f"Matching tab {tab_id} ('{tab_label}') has no usable terminal"
 
+        ok, msg = self._send_to_terminal(job, term_id)
+        if not ok:
+            return False, msg
+
+        extra = f" (first of {len(terminals)} terminals)" if len(terminals) > 1 else ""
+        return True, f"{msg} in tab {tab_id} ('{tab_label}'){extra}"
+
+    def _send_to_named_terminal(self, job: Job, terminal: str) -> tuple[bool, str]:
+        """Send the job straight to an existing terminal by name, without looking up spaces or tabs.
+
+        Never opens anything: a terminal that does not exist or is not live raises
+        TargetUnavailableError so the run is recorded as skipped instead of failed.
+        """
+        return self._send_to_terminal(job, terminal, raise_if_unavailable=True)
+
+    def _send_to_terminal(self, job: Job, term_id: str, raise_if_unavailable: bool = False) -> tuple[bool, str]:
         # Check live terminal status via hc get: finished agent turns report "done",
         # which `hc send --if idle` rejects, while plain shells have no status.
         try:
@@ -237,9 +253,13 @@ class HerdrTargetAdapter(ExecutionTargetPort):
                 or get_res.stdout.strip()
                 or f"exit {get_res.returncode}"
             )
+            if raise_if_unavailable and err_obj.get("kind") == "not_found":
+                raise TargetUnavailableError(f"Terminal '{term_id}' not found: {reason}")
             return False, f"Cannot send to terminal {term_id}: {reason}"
 
         if get_data.get("state") != "live":
+            if raise_if_unavailable:
+                raise TargetUnavailableError(f"Terminal '{term_id}' is not live (state: {get_data.get('state')})")
             return False, f"Terminal {term_id} is not live (state: {get_data.get('state')})"
 
         status_obj = get_data.get("status")
@@ -292,8 +312,7 @@ class HerdrTargetAdapter(ExecutionTargetPort):
             )
             return False, f"Failed to send to terminal {term_id}: {reason}"
 
-        extra = f" (first of {len(terminals)} terminals)" if len(terminals) > 1 else ""
-        return True, f"Sent to terminal {term_id} in tab {tab_id} ('{tab_label}'){extra}"
+        return True, f"Sent to terminal {term_id}"
 
     def launch(self, job: Job, dt: datetime) -> tuple[bool, str]:
         if not self.is_running():
@@ -301,6 +320,9 @@ class HerdrTargetAdapter(ExecutionTargetPort):
 
         if not isinstance(job.target, HerdrTargetConfig):
             return False, "Job target is not configured for Herdr"
+
+        if job.target.sends_to_named_terminal:
+            return self._send_to_named_terminal(job, str(job.target.terminal))
 
         target_space = job.target.space.strip() if job.target.space else "Roostr"
         tab_label = job.resolve_herdr_tab_name(dt)

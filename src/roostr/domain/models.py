@@ -280,7 +280,22 @@ class HerdrTargetConfig:
     keep_open: bool = True
     reuse_open_tab: bool = False
     open_tab_if_missing: bool = True
+    terminal: str | None = None
     target_type: TargetType = field(default=TargetType.HERDR, init=False)
+
+    def __post_init__(self) -> None:
+        # A blank terminal name means "no terminal": keep the tab-based behavior.
+        if self.terminal is not None:
+            self.terminal = self.terminal.strip() or None
+
+    @property
+    def sends_to_named_terminal(self) -> bool:
+        """True when runs go straight to an existing Herdr terminal by name.
+
+        In this mode the space, tab template and tab reuse options are not used to dispatch:
+        the run is sent to `terminal` or skipped, and a new tab is never opened.
+        """
+        return bool(self.terminal)
 
     @property
     def skips_when_tab_missing(self) -> bool:
@@ -292,8 +307,11 @@ class HerdrTargetConfig:
 
     @property
     def open_tab_if_missing_is_ineffective(self) -> bool:
-        """True when `open_tab_if_missing` is disabled but has no effect because reuse is off."""
-        return not self.open_tab_if_missing and not self.reuse_open_tab
+        """True when `open_tab_if_missing` is disabled but has no effect because reuse is off.
+
+        Not reported in terminal mode: there a new tab is never opened, whatever the tab options say.
+        """
+        return not self.sends_to_named_terminal and not self.open_tab_if_missing and not self.reuse_open_tab
 
 
 @dataclass(slots=True)
@@ -498,6 +516,8 @@ class Job:
             target_info["keep_open"] = self.target.keep_open
             target_info["reuse_open_tab"] = self.target.reuse_open_tab
             target_info["open_tab_if_missing"] = self.target.open_tab_if_missing
+            if self.target.terminal:
+                target_info["terminal"] = self.target.terminal
         elif isinstance(self.target, BackgroundTargetConfig):
             target_info["notify_on_complete"] = self.target.notify_on_complete
 

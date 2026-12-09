@@ -467,13 +467,16 @@ class SQLiteStorage:
         if isinstance(target, TerminalTargetConfig):
             return {"app": target.app.value, "keep_open": target.keep_open}
         if isinstance(target, HerdrTargetConfig):
-            return {
+            herdr_cfg: dict = {
                 "space": target.space,
                 "tab_template": target.tab_template,
                 "keep_open": target.keep_open,
                 "reuse_open_tab": target.reuse_open_tab,
                 "open_tab_if_missing": target.open_tab_if_missing,
             }
+            if target.terminal:
+                herdr_cfg["terminal"] = target.terminal
+            return herdr_cfg
         if isinstance(target, BackgroundTargetConfig):
             return {"notify_on_complete": target.notify_on_complete}
         return {}
@@ -492,6 +495,7 @@ class SQLiteStorage:
                 keep_open=bool(config_dict.get("keep_open", True)),
                 reuse_open_tab=bool(config_dict.get("reuse_open_tab", False)),
                 open_tab_if_missing=bool(config_dict.get("open_tab_if_missing", True)),
+                terminal=config_dict.get("terminal") or None,
             )
         if target_type == TargetType.BACKGROUND:
             return BackgroundTargetConfig(

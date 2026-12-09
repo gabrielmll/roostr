@@ -1210,6 +1210,8 @@ class DashboardScreen(Screen):
         # Format target
         if isinstance(job.target, TerminalTargetConfig):
             target_str = f"{self.msg.target_opt_terminal} (App: {job.target.app.value})"
+        elif isinstance(job.target, HerdrTargetConfig) and job.target.sends_to_named_terminal:
+            target_str = f"{self.msg.target_opt_herdr} (Terminal: '{job.target.terminal}')"
         elif isinstance(job.target, HerdrTargetConfig):
             reuse_suffix = ""
             if job.target.reuse_open_tab:

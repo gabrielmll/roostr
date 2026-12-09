@@ -954,3 +954,192 @@ def test_herdr_reuse_existing_tab_still_sends_when_open_tab_if_missing_disabled(
     assert success is True
     assert "Sent to terminal t19g" in msg
     assert not any(c[:2] == ["hc", "run"] for c in calls)
+
+
+def _make_named_terminal_job(tmp_path, *, terminal="my-agent", reuse=False, action=None):
+    from roostr.domain.enums import AIHarness
+    from roostr.domain.models import AgentAction
+
+    return Job(
+        id="agent-watch",
+        name="Agent Watch",
+        cwd=str(tmp_path),
+        action=action or AgentAction(harness=AIHarness.CLAUDE, prompt="Check open PRs"),
+        schedule=SchedulePolicy((0,), time(8, 0)),
+        target=HerdrTargetConfig(
+            space="Agents",
+            tab_template="Agent",
+            reuse_open_tab=reuse,
+            open_tab_if_missing=False,
+            terminal=terminal,
+        ),
+    )
+
+
+def _named_terminal_runner(calls, get_result, send_result=None):
+    """hc runner for the named-terminal path: `get_result` answers `hc get`, everything else succeeds."""
+    import json
+
+    def runner(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[:3] == ["hc", "get", "--json"]:
+            if isinstance(get_result, BaseException):
+                raise get_result
+            return get_result
+        if cmd[:3] == ["hc", "send", "--json"]:
+            if isinstance(send_result, BaseException):
+                raise send_result
+            return send_result or MagicMock(returncode=0, stderr="", stdout=json.dumps({"ok": True}))
+        return MagicMock(returncode=0, stderr="", stdout="")
+
+    return runner
+
+
+def _hc_get(payload, returncode=0):
+    import json
+
+    return MagicMock(returncode=returncode, stderr="", stdout=json.dumps(payload))
+
+
+def test_herdr_named_terminal_sends_without_listing_spaces(tmp_path):
+    dt = datetime(2026, 12, 7, 8, 5, 0)
+    for reuse in (False, True):
+        for agent_state in ("idle", "done"):
+            calls: list = []
+            job = _make_named_terminal_job(tmp_path, reuse=reuse)
+            runner = _named_terminal_runner(calls, _hc_get({"state": "live", "status": {"state": agent_state}}))
+            ok, msg = HerdrTargetAdapter(cmd_runner=runner, sleep_fn=lambda _: None).launch(job, dt)
+
+            assert ok is True
+            assert msg == "Sent to terminal my-agent"
+            # No space/tab lookup at all: a renamed tab cannot break the job
+            assert not any(c[0] == "herdr-app" for c in calls)
+            assert not any(c[:2] == ["hc", "run"] for c in calls)
+            assert ["hc", "get", "--json", "my-agent"] in calls
+            send_calls = [c for c in calls if c[:2] == ["hc", "send"]]
+            if agent_state == "idle":
+                assert send_calls == [["hc", "send", "--json", "--if", "idle", "--", "my-agent", "Check open PRs"]]
+            else:
+                assert send_calls == [["hc", "send", "--json", "--", "my-agent", "Check open PRs"]]
+
+
+def test_herdr_named_terminal_missing_or_not_live_skips_without_opening(tmp_path):
+    from roostr.application.ports import TargetUnavailableError
+
+    dt = datetime(2026, 12, 7, 8, 5, 0)
+    job = _make_named_terminal_job(tmp_path)
+    not_found = _hc_get(
+        {"error": {"kind": "not_found", "message": 'no terminal "my-agent"', "hint": "see `hc ls --all`"}},
+        returncode=3,
+    )
+    for get_result, expected in [
+        (not_found, "Terminal 'my-agent' not found"),
+        (_hc_get({"state": "exited", "status": None}), "Terminal 'my-agent' is not live (state: exited)"),
+    ]:
+        calls: list = []
+        adapter = HerdrTargetAdapter(cmd_runner=_named_terminal_runner(calls, get_result), sleep_fn=lambda _: None)
+        with pytest.raises(TargetUnavailableError, match=expected.replace("(", r"\(").replace(")", r"\)")):
+            adapter.launch(job, dt)
+        assert not any(c[0] == "herdr-app" for c in calls)
+        assert not any(c[:2] in (["hc", "run"], ["hc", "send"]) for c in calls)
+
+
+def test_herdr_named_terminal_busy_or_errors_fail(tmp_path):
+    import subprocess
+
+    dt = datetime(2026, 12, 7, 8, 5, 0)
+    job = _make_named_terminal_job(tmp_path)
+    send_err = _hc_get(
+        {"error": {"kind": "status_mismatch", "message": "my-agent is working, not idle"}}, returncode=10
+    )
+    idle = _hc_get({"state": "live", "status": {"state": "idle"}})
+    cases = [
+        (_hc_get({"state": "live", "status": {"state": "working"}}), None, "is not ready (status: working)"),
+        (
+            _hc_get({"state": "live", "status": {"state": "blocked", "kind": "permission"}}),
+            None,
+            "blocked (permission)",
+        ),
+        (_hc_get({"state": "live", "status": None}), None, "no active agent status"),
+        (MagicMock(returncode=1, stderr="server unavailable", stdout=""), None, "server unavailable"),
+        # Non-JSON output with a non-zero exit is an hc error, not a missing terminal: FAILED, not skipped
+        (MagicMock(returncode=2, stderr="", stdout="hc: internal error"), None, "hc: internal error"),
+        (subprocess.TimeoutExpired(cmd="hc", timeout=5), None, "Timed out checking terminal my-agent status"),
+        (idle, send_err, "my-agent is working, not idle"),
+        (idle, subprocess.TimeoutExpired(cmd="hc", timeout=10), "Timed out waiting to send to terminal my-agent"),
+    ]
+    for get_result, send_result, expected in cases:
+        calls: list = []
+        runner = _named_terminal_runner(calls, get_result, send_result)
+        ok, msg = HerdrTargetAdapter(cmd_runner=runner, sleep_fn=lambda _: None).launch(job, dt)
+        assert ok is False
+        assert expected in msg
+        assert not any(c[0] == "herdr-app" for c in calls)
+        assert not any(c[:2] == ["hc", "run"] for c in calls)
+
+
+def test_herdr_named_terminal_still_fails_when_herdr_is_not_running(tmp_path):
+    calls: list = []
+
+    def runner(cmd, **kwargs):
+        calls.append(cmd)
+        return MagicMock(returncode=1, stderr="", stdout="")
+
+    ok, msg = HerdrTargetAdapter(cmd_runner=runner, sleep_fn=lambda _: None).launch(
+        _make_named_terminal_job(tmp_path), datetime(2026, 12, 7, 8, 5, 0)
+    )
+    assert (ok, msg) == (False, "Herdr is not running")
+    assert calls == [["hc", "server", "status"]]
+
+
+def test_herdr_without_terminal_keeps_tab_lookup_behavior(tmp_path):
+    """Without `terminal` (None or blank) the tab-based path is unchanged, messages included."""
+    dt = datetime(2026, 11, 23, 8, 5, 0)
+    ls_match = [
+        {
+            "id": "sp1",
+            "name": "Coordenador CJ",
+            "tabs": [{"id": "tb1", "name": "Coordenador da Manhã 23/11", "terminals": [{"terminal": "t19g"}]}],
+        }
+    ]
+    for terminal in (None, "", "   "):
+        job = _make_reuse_herdr_job(tmp_path, reuse=True)
+        assert isinstance(job.target, HerdrTargetConfig)
+        job.target.terminal = terminal
+        job.target.__post_init__()
+        assert job.target.terminal is None
+
+        # Matching tab: same lookup and same success message as before
+        calls: list = []
+        base = _herdr_ls_runner(calls, ls_match)
+
+        def runner(cmd, base=base, **kwargs):
+            if cmd[:3] == ["hc", "get", "--json"]:
+                calls.append(cmd)
+                return _hc_get({"state": "live", "status": {"state": "idle"}})
+            return base(cmd, **kwargs)
+
+        ok, msg = HerdrTargetAdapter(cmd_runner=runner, sleep_fn=lambda _: None).launch(job, dt)
+        assert ok is True
+        assert msg == "Sent to terminal t19g in tab tb1 ('Coordenador da Manhã 23/11')"
+        assert ["herdr-app", "ls"] in calls
+
+        # A terminal that vanished between `ls` and `get` is still a failure (not a skip) in tab mode
+        calls.clear()
+
+        def gone_runner(cmd, base=base, **kwargs):
+            if cmd[:3] == ["hc", "get", "--json"]:
+                calls.append(cmd)
+                return _hc_get({"error": {"kind": "not_found", "message": 'no terminal "t19g"'}}, returncode=3)
+            return base(cmd, **kwargs)
+
+        ok, msg = HerdrTargetAdapter(cmd_runner=gone_runner, sleep_fn=lambda _: None).launch(job, dt)
+        assert (ok, msg) == (False, 'Cannot send to terminal t19g: no terminal "t19g"')
+
+        # No matching tab: still opens a new tab with hc run
+        calls.clear()
+        empty_space = [{"id": "sp1", "name": "Coordenador CJ", "tabs": []}]
+        adapter = HerdrTargetAdapter(cmd_runner=_herdr_ls_runner(calls, empty_space), sleep_fn=lambda _: None)
+        ok, _ = adapter.launch(job, dt)
+        assert ok is True
+        assert any(c[:2] == ["hc", "run"] for c in calls)

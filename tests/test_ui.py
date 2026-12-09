@@ -1141,3 +1141,60 @@ async def test_form_modal_herdr_open_tab_if_missing_create_edit_and_inspector(st
         await pilot.pause()
         assert isinstance(app.screen, JobFormModal)
         assert app.screen.query_one("#chk-herdr-open-if-missing", Checkbox).value is False
+
+
+@pytest.mark.asyncio
+async def test_form_modal_herdr_terminal_create_edit_clear_and_inspector(storage):
+    from textual.widgets import Input, Static, TextArea
+
+    from roostr.domain.models import HerdrTargetConfig
+    from roostr.ui.screens.form_modal import JobFormModal
+
+    app = RoostrApp(storage=storage, locale="en")
+
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        await pilot.press("n")
+        await pilot.pause()
+        assert isinstance(app.screen, JobFormModal)
+
+        modal = app.screen
+        modal.query_one("#inp-name", Input).value = "Terminal UI Job"
+        modal.query_one("#inp-cwd", Input).value = "/tmp"
+        modal.query_one("#inp-prompt", TextArea).text = "Check open PRs"
+        terminal_input = modal.query_one("#inp-herdr-terminal", Input)
+        assert terminal_input.value == ""
+        terminal_input.value = " my-agent "
+
+        await pilot.click("#btn-save")
+        await pilot.pause()
+
+        saved = storage.get_job("terminal-ui-job")
+        assert saved is not None
+        assert isinstance(saved.target, HerdrTargetConfig)
+        assert saved.target.terminal == "my-agent"
+
+        app.dashboard_screen.refresh_jobs(selected_job_id="terminal-ui-job")
+        await pilot.pause()
+        inspector = app.dashboard_screen.query_one("#inspector-details", Static)
+        assert "Terminal: 'my-agent'" in str(inspector.content)
+
+        # Edit restores the value; clearing it goes back to the tab-based summary
+        await pilot.press("e")
+        await pilot.pause()
+        assert isinstance(app.screen, JobFormModal)
+        edit_input = app.screen.query_one("#inp-herdr-terminal", Input)
+        assert edit_input.value == "my-agent"
+        edit_input.value = ""
+        await pilot.click("#btn-save")
+        await pilot.pause()
+
+        saved = storage.get_job("terminal-ui-job")
+        assert saved is not None
+        assert isinstance(saved.target, HerdrTargetConfig)
+        assert saved.target.terminal is None
+        app.dashboard_screen.refresh_jobs(selected_job_id="terminal-ui-job")
+        await pilot.pause()
+        content = str(app.dashboard_screen.query_one("#inspector-details", Static).content)
+        assert "Terminal: '" not in content
+        assert "Space: 'Roostr'" in content

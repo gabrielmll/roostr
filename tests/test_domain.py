@@ -357,3 +357,30 @@ def test_herdr_open_tab_if_missing_only_applies_with_reuse():
         target = HerdrTargetConfig(space="Roostr", reuse_open_tab=reuse, open_tab_if_missing=open_if_missing)
         assert target.skips_when_tab_missing is skips
         assert target.open_tab_if_missing_is_ineffective is ineffective
+
+
+def test_herdr_terminal_is_optional_and_only_in_json_when_set():
+    sched = SchedulePolicy((0,), time(8, 0))
+    plain = Job("j_plain", "Plain", "/tmp", "echo 1", sched, HerdrTargetConfig(space="Roostr"))
+    assert isinstance(plain.target, HerdrTargetConfig)
+    assert plain.target.terminal is None
+    assert plain.target.sends_to_named_terminal is False
+    assert "terminal" not in plain.to_dict()["target"]
+
+    blank = HerdrTargetConfig(space="Roostr", terminal="  ")
+    assert blank.terminal is None
+    assert blank.sends_to_named_terminal is False
+
+    named = Job("j_named", "Named", "/tmp", "echo 1", sched, HerdrTargetConfig(space="Roostr", terminal=" my-agent "))
+    assert isinstance(named.target, HerdrTargetConfig)
+    assert named.target.terminal == "my-agent"
+    assert named.target.sends_to_named_terminal is True
+    assert named.to_dict()["target"]["terminal"] == "my-agent"
+
+
+def test_open_tab_if_missing_warning_rule_ignores_terminal_mode():
+    tab_mode = HerdrTargetConfig(space="Roostr", open_tab_if_missing=False)
+    assert tab_mode.open_tab_if_missing_is_ineffective is True
+
+    terminal_mode = HerdrTargetConfig(space="Roostr", open_tab_if_missing=False, terminal="my-agent")
+    assert terminal_mode.open_tab_if_missing_is_ineffective is False

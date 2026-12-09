@@ -746,3 +746,132 @@ def test_cli_warns_when_open_tab_if_missing_disabled_without_reuse(tmp_path):
     )
     assert ok_res.exit_code == 0
     assert warning not in ok_res.stderr
+
+
+def test_cli_job_herdr_terminal_create_show_update_clear(tmp_path):
+    import json
+
+    runner = CliRunner()
+    db_file = tmp_path / "test.db"
+
+    create_res = runner.invoke(
+        main,
+        ["--db", str(db_file), "job", "create", "--name", "Agent Watch", "--prompt", "Check open PRs"]
+        + ["--herdr-terminal", "my-agent", "--json"],
+    )
+    assert create_res.exit_code == 0, create_res.output
+    assert json.loads(create_res.stdout)["target"]["terminal"] == "my-agent"
+
+    show_res = runner.invoke(main, ["--db", str(db_file), "job", "show", "agent-watch"])
+    assert "Terminal:   my-agent" in show_res.output
+    show_json = json.loads(runner.invoke(main, ["--db", str(db_file), "job", "show", "agent-watch", "--json"]).output)
+    assert show_json["target"]["terminal"] == "my-agent"
+
+    update_res = runner.invoke(
+        main, ["--db", str(db_file), "job", "update", "agent-watch", "--herdr-terminal", "other-agent", "--json"]
+    )
+    assert update_res.exit_code == 0, update_res.output
+    assert json.loads(update_res.stdout)["target"]["terminal"] == "other-agent"
+
+    # Other updates keep the terminal
+    runner.invoke(main, ["--db", str(db_file), "job", "update", "agent-watch", "--space", "Agents"])
+    show_json = json.loads(runner.invoke(main, ["--db", str(db_file), "job", "show", "agent-watch", "--json"]).output)
+    assert show_json["target"]["terminal"] == "other-agent"
+
+    # Empty value clears it and goes back to the tab-based behavior
+    clear_res = runner.invoke(
+        main, ["--db", str(db_file), "job", "update", "agent-watch", "--herdr-terminal", "", "--json"]
+    )
+    assert clear_res.exit_code == 0, clear_res.output
+    assert "terminal" not in json.loads(clear_res.stdout)["target"]
+    show_res = runner.invoke(main, ["--db", str(db_file), "job", "show", "agent-watch"])
+    assert "Terminal:" not in show_res.output
+
+
+def test_cli_job_without_terminal_output_unchanged(tmp_path):
+    import json
+
+    runner = CliRunner()
+    db_file = tmp_path / "test.db"
+    create_res = runner.invoke(
+        main, ["--db", str(db_file), "job", "create", "--name", "Plain", "--prompt", "hi", "--json"]
+    )
+    assert create_res.exit_code == 0, create_res.output
+    assert json.loads(create_res.stdout)["target"] == {
+        "type": "herdr",
+        "space": "Roostr",
+        "tab_template": "{job.name} {DD}/{MM}",
+        "keep_open": True,
+        "reuse_open_tab": False,
+        "open_tab_if_missing": True,
+    }
+    show_res = runner.invoke(main, ["--db", str(db_file), "job", "show", "plain"])
+    assert "Terminal:" not in show_res.output
+    assert show_res.output.rstrip().splitlines()[-1].strip() == "Never executed."
+
+
+def test_cli_herdr_terminal_notes_and_no_misleading_tab_warning(tmp_path):
+    import json
+
+    runner = CliRunner()
+    db_file = tmp_path / "test.db"
+    tab_warning = "a new Herdr tab will still be opened"
+
+    # Terminal mode never opens a tab: the open-tab warning must not fire; a note lists the moot options
+    res = runner.invoke(
+        main,
+        ["--db", str(db_file), "job", "create", "--name", "Agent Watch", "--prompt", "Check open PRs"]
+        + ["--herdr-terminal", "my-agent", "--no-open-tab-if-missing", "--tab-template", "Main", "--json"],
+    )
+    assert res.exit_code == 0, res.output
+    assert tab_warning not in res.stderr
+    assert "Note: --herdr-terminal is set, so --tab-template, --open-tab-if-missing" in res.stderr
+    assert json.loads(res.stdout)["target"]["terminal"] == "my-agent"
+
+    # Updating a tab option on a job already in terminal mode also gets the note
+    res = runner.invoke(main, ["--db", str(db_file), "job", "update", "agent-watch", "--space", "Agents"])
+    assert res.exit_code == 0
+    assert "Note: --herdr-terminal is set, so --space" in res.stderr
+
+    # Terminal alone: no note
+    res = runner.invoke(main, ["--db", str(db_file), "job", "update", "agent-watch", "--herdr-terminal", "other"])
+    assert res.exit_code == 0
+    assert "Note:" not in res.stderr
+
+    # Non-Herdr target: the option is ignored and the caller is told so
+    res = runner.invoke(
+        main,
+        ["--db", str(db_file), "job", "create", "--name", "Bg", "--command", "echo hi", "--target", "background"]
+        + ["--herdr-terminal", "my-agent", "--json"],
+    )
+    assert res.exit_code == 0, res.output
+    assert "Note: --herdr-terminal only applies to Herdr targets and was ignored." in res.stderr
+    assert "terminal" not in json.loads(res.stdout)["target"]
+
+    # Jobs without a terminal: no note, and the existing warning is unchanged
+    res = runner.invoke(
+        main, ["--db", str(db_file), "job", "create", "--name", "Plain", "--prompt", "hi", "--no-open-tab-if-missing"]
+    )
+    assert "Note:" not in res.stderr
+    assert tab_warning in res.stderr
+
+
+def test_cli_job_update_target_herdr_with_herdr_terminal(tmp_path):
+    import json
+
+    runner = CliRunner()
+    db_file = tmp_path / "test.db"
+    runner.invoke(
+        main, ["--db", str(db_file), "job", "create", "-n", "Switch", "-c", "echo hi", "--target", "background"]
+    )
+
+    res = runner.invoke(
+        main,
+        ["--db", str(db_file), "job", "update", "switch", "--target", "herdr", "--herdr-terminal", "my-agent"]
+        + ["--json"],
+    )
+    assert res.exit_code == 0, res.output
+    target = json.loads(res.stdout)["target"]
+    assert target["type"] == "herdr"
+    assert target["terminal"] == "my-agent"
+    assert "Note:" not in res.stderr

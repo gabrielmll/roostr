@@ -126,6 +126,8 @@ class Messages:
     lbl_herdr_reuse_tab_hint: str
     lbl_herdr_open_if_missing: str
     lbl_herdr_open_if_missing_hint: str
+    lbl_herdr_terminal: str
+    lbl_herdr_terminal_hint: str
     lbl_frequency: str
     freq_opt_daily: str
     freq_opt_interval_hours: str
